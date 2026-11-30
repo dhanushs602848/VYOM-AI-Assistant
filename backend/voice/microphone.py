@@ -2,7 +2,9 @@
 VYOM Microphone – sounddevice-based audio capture.
 """
 import threading
+import time
 import queue
+from typing import Callable, Optional
 import numpy as np
 
 try:
@@ -83,7 +85,10 @@ class MicrophoneStream:
     def list_devices() -> list:
         if not SOUNDDEVICE_AVAILABLE:
             return []
-        devices = sd.query_devices()
+        try:
+            devices = sd.query_devices()
+        except Exception:
+            return []
         mics = []
         for i, d in enumerate(devices):
             if d['max_input_channels'] > 0:
@@ -97,6 +102,8 @@ class MicrophoneStream:
         pause_threshold: float = 0.8,
         sample_rate: int = 16000,
         cancel_event: threading.Event = None,
+        device: Optional[int] = None,
+        level_callback: Optional[Callable[[float], None]] = None,
     ) -> bytes:
         """
         Capture one spoken utterance using sounddevice and return raw int16 PCM bytes.
@@ -108,10 +115,14 @@ class MicrophoneStream:
 
         block_size = 1024
         block_dur = block_size / float(sample_rate)
-        audio_q: queue.Queue = queue.Queue()
+        audio_q: queue.Queue = queue.Queue(maxsize=256)
+        last_level_emit = [0.0]
 
         def _cb(indata, frames, time_info, status):
-            audio_q.put(indata.copy())
+            try:
+                audio_q.put_nowait(indata.copy())
+            except queue.Full:
+                pass
 
         try:
             with sd.InputStream(
@@ -119,6 +130,7 @@ class MicrophoneStream:
                 channels=1,
                 dtype='int16',
                 blocksize=block_size,
+                device=device,
                 callback=_cb,
             ):
                 # 1. Calibrate ambient noise floor (~0.25s)
@@ -156,6 +168,16 @@ class MicrophoneStream:
                         continue
 
                     rms = float(np.sqrt(np.mean(blk.astype(np.float32) ** 2)))
+                    if level_callback:
+                        now = time.monotonic()
+                        if now - last_level_emit[0] >= 0.05:
+                            last_level_emit[0] = now
+                            level = min(1.0, max(0.0, rms / 6000.0))
+                            try:
+                                level_callback(level)
+                            except Exception:
+                                pass
+
                     if not speech_started:
                         pre_roll.append(blk)
                         if len(pre_roll) > 4:
@@ -183,6 +205,12 @@ class MicrophoneStream:
                 return np.concatenate(frames, axis=0).tobytes()
         except sd.PortAudioError as e:
             raise RuntimeError(f"Microphone unavailable or permission denied: {e}") from e
+        finally:
+            if level_callback:
+                try:
+                    level_callback(0.0)
+                except Exception:
+                    pass
 
     @staticmethod
     def is_available() -> bool:

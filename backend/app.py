@@ -1,38 +1,41 @@
 """
-VYOM Main App – PySide6 QMainWindow with QWebEngineView.
+VYOM Main App – PySide6 QMainWindow with QWebEngineView, background tray lifecycle & branding.
 """
-import sys
-import json
-import os
 from pathlib import Path
-
-from PySide6.QtWidgets import QMainWindow, QApplication, QWidget, QVBoxLayout, QSplashScreen, QLabel
+from PySide6.QtWidgets import QMainWindow, QWidget, QVBoxLayout
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWebEngineCore import QWebEngineSettings, QWebEnginePage
+from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebChannel import QWebChannel
-from PySide6.QtCore import QUrl, Qt, QTimer, QSize, QThread
-from PySide6.QtGui import QPixmap, QColor, QFont
+from PySide6.QtCore import QUrl, QTimer, Signal
+from PySide6.QtGui import QIcon
 
+from backend.config import APP_FULL_NAME, resource_path
 from backend.core.assistant import VYOMAssistant
 from backend.bridge import VYOMBridge
 from backend.event_manager import events
 from backend.modules.reminders import RemindersModule
 
 
-BASE_DIR = Path(__file__).parent.parent
-FRONTEND_DIST = BASE_DIR / 'frontend' / 'dist' / 'index.html'
-FRONTEND_DEV = BASE_DIR / 'frontend' / 'index.html'
+FRONTEND_DIST = resource_path("frontend/dist/index.html")
+FRONTEND_DEV = resource_path("frontend/index.html")
 
 
 class VYOMMainWindow(QMainWindow):
-    def __init__(self):
+    minimized_to_tray = Signal()
+
+    def __init__(self, start_hidden: bool = False):
         super().__init__()
-        self.setWindowTitle("VYOM – Intelligent AI Voice Assistant")
-        self.setMinimumSize(1200, 750)
+        self._force_quit = False
+        self._start_hidden = start_hidden
+        self.setWindowTitle(APP_FULL_NAME)
+        self.setMinimumSize(1120, 700)
         self.resize(1400, 900)
 
-        # Remove default title bar for custom frameless experience
-        # self.setWindowFlags(Qt.FramelessWindowHint)  # optional
+        icon_ico = resource_path("assets/branding/icon.ico")
+        icon_png = resource_path("assets/branding/icon.png")
+        icon_path = icon_ico if icon_ico.exists() else icon_png
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
         self._setup_ui()
         self._setup_backend()
@@ -52,9 +55,10 @@ class VYOMMainWindow(QMainWindow):
     def _setup_backend(self):
         self._assistant = VYOMAssistant()
         self._bridge = VYOMBridge(self._assistant)
+        self._bridge.hideToTrayRequested.connect(self.hide_to_tray)
+        self._bridge.minimizeWindowRequested.connect(self.showMinimized)
 
     def _setup_webengine(self):
-        # Configure web engine settings
         page = self._web_view.page()
         settings = page.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
@@ -65,27 +69,23 @@ class VYOMMainWindow(QMainWindow):
         settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True)
 
-        # Set up QWebChannel
         self._channel = QWebChannel(page)
-        self._channel.registerObject('vyomBridge', self._bridge)
+        self._channel.registerObject("vyomBridge", self._bridge)
         page.setWebChannel(self._channel)
 
-        # Inject qwebchannel.js helper
         self._web_view.loadFinished.connect(self._on_load_finished)
-
-        # Load frontend
         self._load_frontend()
 
     def _load_frontend(self):
-        """Load the production build or development index."""
-        if FRONTEND_DIST.exists():
-            url = QUrl.fromLocalFile(str(FRONTEND_DIST))
-            print(f"[App] Loading production build: {FRONTEND_DIST}")
-        elif FRONTEND_DEV.exists():
-            url = QUrl.fromLocalFile(str(FRONTEND_DEV))
-            print(f"[App] Loading dev frontend: {FRONTEND_DEV}")
+        dist_index = resource_path("frontend/dist/index.html")
+        dev_index = resource_path("frontend/index.html")
+        if dist_index.exists():
+            url = QUrl.fromLocalFile(str(dist_index))
+            print(f"[App] Loading production build: {dist_index}")
+        elif dev_index.exists():
+            url = QUrl.fromLocalFile(str(dev_index))
+            print(f"[App] Loading dev frontend: {dev_index}")
         else:
-            # Inline fallback HTML
             self._web_view.setHtml(self._fallback_html())
             print("[App] Frontend not built. Showing fallback UI.")
             return
@@ -95,64 +95,59 @@ class VYOMMainWindow(QMainWindow):
         return """
 <!DOCTYPE html>
 <html>
-<head>
-<meta charset="UTF-8">
+<head><meta charset="UTF-8"><title>VYOM Setup</title>
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body {
-    background: #080B14; color: #F8FAFC;
-    font-family: system-ui, sans-serif;
-    display: flex; align-items: center; justify-content: center;
-    height: 100vh; flex-direction: column; gap: 24px;
-}
-h1 { font-size: 3rem; color: #00D9FF; }
-p { color: #94A3B8; font-size: 1.1rem; }
-.setup { background: #141C2D; border: 1px solid #00D9FF33; border-radius: 12px; padding: 32px; max-width: 500px; }
-code { background: #0d1420; padding: 4px 8px; border-radius: 4px; color: #A78BFA; font-size: 0.9em; }
-ol { margin: 16px 0 0 20px; line-height: 2; }
-</style>
-</head>
+body{background:#080B14;color:#F8FAFC;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;flex-direction:column;gap:20px}
+.box{background:#141C2D;border:1px solid rgba(0,217,255,.3);border-radius:14px;padding:28px;max-width:480px}
+code{background:#0d1420;padding:3px 7px;border-radius:4px;color:#A78BFA}
+</style></head>
 <body>
-<h1>VYOM</h1>
-<p>Intelligence Beyond Boundaries</p>
-<div class="setup">
-<p><strong>Frontend not built yet.</strong></p>
-<ol>
-<li>Open a terminal in the project folder</li>
-<li>Run <code>cd frontend && npm install</code></li>
-<li>Run <code>npm run build</code></li>
-<li>Restart VYOM</li>
-</ol>
-<br>
-<p>Or for development: <code>npm run dev</code> and set DEV_MODE=true</p>
-</div>
-</body>
-</html>
+<h1 style="color:#00D9FF">VYOM</h1>
+<div class="box"><p><strong>Frontend bundle not found.</strong></p>
+<p>Run <code>cd frontend && npm install && npm run build</code> then restart VYOM.</p></div>
+</body></html>
 """
 
     def _on_load_finished(self, success: bool):
         if success:
             print("[App] Frontend loaded successfully.")
             from backend.database.db_manager import db
-            if db.get_setting('greet_on_start', 'true') != 'false':
-                # Trigger initial greeting after a short delay
-                QTimer.singleShot(1500, self._bridge.greet)
+            if not self._start_hidden and db.get_setting("greet_on_start", "true") != "false":
+                QTimer.singleShot(1200, self._bridge.greet)
         else:
             print("[App] Frontend load failed.")
 
     def _start_services(self):
-        """Start background services."""
-        from backend.modules.reminders import RemindersModule
         RemindersModule.start_polling(self._on_reminder_fired)
 
     def _on_reminder_fired(self, title: str, message: str):
         events.reminder_fired.emit(title, message)
 
-    def closeEvent(self, event):
-        """Clean shutdown."""
+    def show_and_focus(self):
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def hide_to_tray(self):
+        self.hide()
+        self.minimized_to_tray.emit()
+
+    def shutdown_services(self):
+        self._force_quit = True
         RemindersModule.stop_polling()
-        if hasattr(self, '_bridge') and self._bridge:
+        if hasattr(self, "_bridge") and self._bridge:
             self._bridge.shutdown()
-        if hasattr(self._assistant, '_tts') and self._assistant._tts:
-            self._assistant._tts.shutdown()
+        if hasattr(self, "_assistant") and self._assistant:
+            self._assistant.shutdown()
+
+    def closeEvent(self, event):
+        """Hide to background tray when dashboard closes unless full quit requested."""
+        if not self._force_quit:
+            event.ignore()
+            self.hide_to_tray()
+            return
+        self.shutdown_services()
         event.accept()

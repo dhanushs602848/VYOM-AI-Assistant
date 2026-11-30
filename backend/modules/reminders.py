@@ -49,6 +49,18 @@ class RemindersModule:
         db.dismiss_reminder(reminder_id)
 
     @staticmethod
+    def update(reminder_id: int, title: str, description: str = '', remind_at_str: str = ''):
+        remind_at = remind_at_str
+        for fmt in ('%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S', '%d/%m/%Y %H:%M'):
+            try:
+                dt = datetime.strptime(remind_at_str, fmt)
+                remind_at = dt.strftime('%Y-%m-%d %H:%M:%S')
+                break
+            except ValueError:
+                continue
+        db.update_reminder(reminder_id, title, description, remind_at)
+
+    @staticmethod
     def delete(reminder_id: int):
         db.delete_reminder(reminder_id)
 

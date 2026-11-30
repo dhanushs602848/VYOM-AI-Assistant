@@ -48,7 +48,8 @@ COMMAND_REGISTRY = {
 
     # System
     'screenshot': r'\b(?:take\s+a?\s+screenshot|capture\s+screen)\b',
-    'lock_computer': r'\b(?:lock\s+(?:the\s+)?(?:computer|screen|pc|laptop))\b',
+    'lock_computer': r'\b(?:lock\s+(?:the\s+)?(?:computer|screen|pc|laptop|my\s+computer|my\s+screen))\b',
+    'set_volume': r'\b(?:set\s+volume\s+(?:to\s+)?(?P<level>\d{1,3})%?|volume\s+(?:to\s+)?(?P<level2>\d{1,3})%?)\b',
 
     # Greetings / Meta (anchored so queries like "hi explain X" or "help me write Y" reach AI)
     'hello': r'^\s*(?:hello|hi|hey)(?:\s+vyom)?[!.,?\s]*$',
@@ -58,10 +59,11 @@ COMMAND_REGISTRY = {
 
 
 class CommandResult:
-    def __init__(self, command: str, params: dict = None, text_response: str = None):
+    def __init__(self, command: str, params: dict = None, text_response: str = None, requires_confirmation: bool = False):
         self.command = command
         self.params = params or {}
         self.text_response = text_response  # Non-None means no AI call needed
+        self.requires_confirmation = requires_confirmation
 
 
 class CommandProcessor:
@@ -147,7 +149,11 @@ class CommandProcessor:
         if self._compiled['screenshot'].search(text):
             return CommandResult('screenshot', {})
         if self._compiled['lock_computer'].search(text):
-            return CommandResult('lock_computer', {})
+            return CommandResult('lock_computer', {}, requires_confirmation=True)
+        m = self._compiled['set_volume'].search(text)
+        if m:
+            raw_lvl = m.group('level') or m.group('level2')
+            return CommandResult('set_volume', {'level': int(raw_lvl)})
 
         return None  # No local command – pass to AI
 

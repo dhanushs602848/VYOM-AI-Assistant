@@ -7,9 +7,10 @@ import threading
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime
+from backend.config import get_data_dir
 
 
-DB_PATH = Path(__file__).parent.parent.parent / 'data' / 'vyom.db'
+DB_PATH = get_data_dir() / 'vyom.db'
 
 
 class DatabaseManager:
@@ -148,6 +149,10 @@ class DatabaseManager:
             rows = conn.execute("SELECT key, value FROM user_settings").fetchall()
             return {row['key']: row['value'] for row in rows}
 
+    def delete_setting(self, key: str):
+        with self.get_db() as conn:
+            conn.execute("DELETE FROM user_settings WHERE key = ?", (key,))
+
     # ── Conversations ─────────────────────────────────────────────────────────
 
     def create_conversation(self, title: str = 'New Conversation') -> int:
@@ -267,6 +272,25 @@ class DatabaseManager:
                 (task_id,)
             )
 
+    def toggle_task(self, task_id: int):
+        with self.get_db() as conn:
+            row = conn.execute("SELECT is_completed FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not row:
+                return
+            new_val = 0 if row['is_completed'] else 1
+            comp_at = "datetime('now')" if new_val else "NULL"
+            conn.execute(
+                f"UPDATE tasks SET is_completed=?, completed_at={comp_at}, updated_at=datetime('now') WHERE id=?",
+                (new_val, task_id)
+            )
+
+    def update_task(self, task_id: int, title: str, description: str = '', priority: str = 'medium', due_date: str = None):
+        with self.get_db() as conn:
+            conn.execute(
+                "UPDATE tasks SET title=?, description=?, priority=?, due_date=?, updated_at=datetime('now') WHERE id=?",
+                (title, description, priority, due_date, task_id)
+            )
+
     def delete_task(self, task_id: int):
         with self.get_db() as conn:
             conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
@@ -315,6 +339,13 @@ class DatabaseManager:
     def dismiss_reminder(self, reminder_id: int):
         with self.get_db() as conn:
             conn.execute("UPDATE reminders SET is_dismissed=1 WHERE id=?", (reminder_id,))
+
+    def update_reminder(self, reminder_id: int, title: str, description: str = '', remind_at: str = ''):
+        with self.get_db() as conn:
+            conn.execute(
+                "UPDATE reminders SET title=?, description=?, remind_at=?, is_fired=0 WHERE id=?",
+                (title, description, remind_at, reminder_id)
+            )
 
     def delete_reminder(self, reminder_id: int):
         with self.get_db() as conn:

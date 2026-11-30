@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal
 class TTSEngine(QObject):
     speech_started = Signal()
     speech_finished = Signal()
+    speech_level = Signal(float)
 
     def __init__(self):
         super().__init__()
@@ -19,10 +20,12 @@ class TTSEngine(QObject):
         self._shutdown_event = threading.Event()
         self._init_done = threading.Event()
         self._engine = None
+        self._voices_cache = []
         self._rate = 175
         self._volume = 1.0
         self._voice_id = None
         self._props_dirty = False
+        self._last_word_pulse = 0.0
         self._thread = threading.Thread(target=self._worker, daemon=True)
         self._thread.start()
 
@@ -31,16 +34,24 @@ class TTSEngine(QObject):
             engine = pyttsx3.init()
             engine.setProperty('rate', self._rate)
             engine.setProperty('volume', self._volume)
+            voices = engine.getProperty('voices') or []
+            self._voices_cache = [{'id': v.id, 'name': v.name} for v in voices]
             # Prefer a female voice if available
-            voices = engine.getProperty('voices')
             for v in voices:
                 if 'female' in v.name.lower() or 'zira' in v.name.lower() or 'helena' in v.name.lower():
                     engine.setProperty('voice', v.id)
                     break
+            engine.connect('started-word', self._on_word_event)
             return engine
         except Exception as e:
             print(f"[TTS] Engine init error: {e}")
             return None
+
+    def _on_word_event(self, name=None, location=None, length=None):
+        self._last_word_pulse = time.monotonic()
+        # Drive visual speech energy from actual SAPI5 word cadence
+        amp = min(0.95, 0.45 + min(10, int(length or 4)) * 0.05)
+        self.speech_level.emit(amp)
 
     def _apply_pending_props(self):
         if not self._engine or not self._props_dirty:
@@ -95,6 +106,8 @@ class TTSEngine(QObject):
                             self._engine.stop()
                             break
                         self._engine.iterate()
+                        if time.monotonic() - self._last_word_pulse > 0.18:
+                            self.speech_level.emit(0.18)
                         time.sleep(0.05)
                 except Exception as e:
                     print(f"[TTS] Speech error: {e}")
@@ -104,6 +117,7 @@ class TTSEngine(QObject):
                             self._engine.endLoop()
                         except Exception:
                             pass
+                    self.speech_level.emit(0.0)
                     self._queue.task_done()
                     self.speech_finished.emit()
         finally:
@@ -145,13 +159,8 @@ class TTSEngine(QObject):
         self._props_dirty = True
 
     def get_voices(self) -> list:
-        if self._engine:
-            try:
-                voices = self._engine.getProperty('voices')
-                return [{'id': v.id, 'name': v.name} for v in voices]
-            except Exception:
-                return []
-        return []
+        self._init_done.wait(timeout=2.0)
+        return list(self._voices_cache)
 
     def shutdown(self):
         self._stop_event.set()

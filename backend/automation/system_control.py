@@ -48,28 +48,51 @@ class SystemControl:
             print(f"[SystemControl] Lock error: {e}")
 
     @staticmethod
-    def set_volume(level: int):
-        """Set system volume (0-100). Windows only."""
-        level = max(0, min(100, level))
+    def set_volume(level: int) -> bool:
+        """Set system master volume (0-100) on Windows via CoreAudio COM."""
+        level = max(0, min(100, int(level)))
         try:
-            # Use nircmd if available, otherwise PowerShell
-            script = f"""
-$obj = New-Object -ComObject WScript.Shell
-$obj.SendKeys([char]173) # Mute
+            import sys
+            if sys.platform != 'win32':
+                return False
+            ps_script = f"""
 Add-Type -TypeDefinition @"
+using System;
 using System.Runtime.InteropServices;
-public class Audio {{
-    [DllImport("winmm.dll")] public static extern int waveOutSetVolume(IntPtr h, uint v);
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {{
+    int f(); int g(); int h(); int i();
+    int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+    int j(); int GetMasterVolumeLevelScalar(out float pfLevel);
+    int k(); int l(); int m(); int n();
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+}}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice {{ int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, out IAudioEndpointVolume ppInterface); }}
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator {{ int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint); }}
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {{}}
+public class VyomAudio {{
+    public static void SetVol(float v) {{
+        var en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+        IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
+        var iid = typeof(IAudioEndpointVolume).GUID;
+        IAudioEndpointVolume ep; dev.Activate(ref iid, 23, IntPtr.Zero, out ep);
+        ep.SetMasterVolumeLevelScalar(v, Guid.Empty);
+    }}
 }}
 "@
-[Audio]::waveOutSetVolume([IntPtr]::Zero, {int(level / 100 * 0xFFFF) | (int(level / 100 * 0xFFFF) << 16)})
+[VyomAudio]::SetVol({level / 100.0:.2f}f)
 """
-            subprocess.run(
-                ['powershell', '-Command', f'[Audio]::waveOutSetVolume(0, {level})'],
-                capture_output=True
+            res = subprocess.run(
+                ['powershell', '-NoProfile', '-Command', ps_script],
+                capture_output=True,
+                timeout=8,
             )
+            return res.returncode == 0
         except Exception as e:
             print(f"[SystemControl] Volume error: {e}")
+            return False
 
     @staticmethod
     def get_username() -> str:
