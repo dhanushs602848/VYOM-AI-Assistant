@@ -1,6 +1,6 @@
 /**
- * VYOM – Main Application Shell & Controller
- * Intelligence Beyond Boundaries.
+ * VYOM – Main Application Shell & Three-Column Desktop Controller
+ * VYOM – Intelligent AI Voice Assistant | Intelligence Beyond Boundaries.
  */
 import '@/styles/main.css';
 import '@/styles/dashboard.css';
@@ -16,17 +16,12 @@ import { NotificationManager } from '@/components/Notification.js';
 import { icon } from '@/utils/icons.js';
 
 const app = document.getElementById('app');
+const BRAND_LOGO_URL = './assets/branding/vyom-logo.png';
 
 const NAV_ITEMS = [
-  { id: 'home',      icon: 'home',     label: 'Home' },
-  { id: 'assistant', icon: 'bot',      label: 'AI Assistant' },
-  { id: 'history',   icon: 'history',  label: 'History' },
-  { id: 'notes',     icon: 'notes',    label: 'Notes' },
-  { id: 'tasks',     icon: 'tasks',    label: 'Tasks' },
-  { id: 'reminders', icon: 'alarm',    label: 'Reminders' },
-  { id: 'tools',     icon: 'tools',    label: 'Smart Tools' },
-  { id: 'settings',  icon: 'settings', label: 'Settings' },
-  { id: 'about',     icon: 'info',     label: 'About VYOM' },
+  { id: 'home',      icon: 'bot',      label: 'Assistant' },
+  { id: 'my-spaces', icon: 'notes',    label: 'My Spaces' },
+  { id: 'activity',  icon: 'activity', label: 'Activity' },
 ];
 
 let scene = null;
@@ -37,60 +32,175 @@ let notesCache = [];
 let tasksCache = [];
 let remindersCache = [];
 let conversationsCache = [];
+let weatherCache = null;
 let providersState = { providers: [], preferred: 'auto', priority: [], active_label: 'Checking...' };
 let wakeStatus = { enabled: false, listening: false, paused: false, mode: 'ptt', model_installed: false, cpu_percent: 0 };
-let micStatus = { active_device_name: 'Checking...', active_device_type: 'other', selection_mode: 'auto', muted: false, fallback_active: false, fallback_reason: '', permission_allowed: true, sensitivity: 60, noise_suppression: true, vad_enabled: true };
+let micStatus = {
+  active_device_name: 'Checking...',
+  active_device_type: 'other',
+  selection_mode: 'auto',
+  muted: false,
+  fallback_active: false,
+  fallback_reason: '',
+  permission_allowed: true,
+  sensitivity: 60,
+  noise_suppression: true,
+  vad_enabled: true,
+};
 let micDevicesCache = [];
 let micTestRunning = false;
 let appPaused = false;
 let taskFilter = 'all';
 let taskSort = 'newest';
 let noteCategoryFilter = 'all';
+let activeSpaceTab = 'notes';
+let activeActivityTab = 'history';
 
 window.bridge = bridge;
 
-// ── App Shell ────────────────────────────────────────────────
+// ── App Shell (216px Sidebar | Center Workspace | 340px Right Panel) ────────
 function buildShell() {
   app.innerHTML = `
-    <div class="app-shell" id="app-shell">
+    <div class="app-shell with-right-panel" id="app-shell">
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-logo">
-          <img src="./branding/logo.svg" alt="VYOM Logo" width="38" height="38" style="border-radius:10px;flex-shrink:0;" />
-          <span class="sidebar-logo-text">VYOM</span>
+          <img src="${BRAND_LOGO_URL}" alt="VYOM Logo" style="width:38px;height:auto;object-fit:contain;flex-shrink:0;" />
+          <div class="sidebar-brand-copy">
+            <span class="sidebar-logo-text">VYOM</span>
+            <span class="sidebar-subtitle">Personal Assistant</span>
+          </div>
         </div>
+
+        <div class="sidebar-new-chat">
+          <button class="btn btn-violet btn-sm w-full" id="btn-sidebar-new-chat" onclick="newConversationFromSidebar()" style="justify-content:center;">
+            ${icon('plus', 15)} New Conversation
+          </button>
+        </div>
+
         <nav class="sidebar-nav" id="sidebar-nav">
           ${NAV_ITEMS.map(n => `
             <div class="nav-item ${n.id === 'home' ? 'active' : ''}" data-page="${n.id}" role="button" tabindex="0" aria-label="${n.label}">
-              <span class="nav-icon">${icon(n.icon, 18)}</span>
+              <span class="nav-icon">${icon(n.icon, 17)}</span>
               <span class="nav-label">${n.label}</span>
             </div>
           `).join('')}
         </nav>
-        <div class="sidebar-toggle">
-          <button class="btn btn-ghost w-full" id="sidebar-toggle-btn" style="justify-content:center;" aria-label="Toggle sidebar">
-            <span id="toggle-icon">${icon('chevronRight', 18)}</span>
-          </button>
+
+        <div class="sidebar-section-label">Recent Conversations</div>
+        <div class="sidebar-recent" id="sidebar-recent-list">
+          <div style="font-size:0.76rem;color:var(--text-muted);padding:6px 10px;">No conversations yet.</div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="nav-item" id="nav-settings-btn" data-page="settings" onclick="openSettingsTab('general')" role="button" tabindex="0" style="padding:8px 10px;">
+            <span class="nav-icon">${icon('settings', 16)}</span>
+            <span class="nav-label">Settings &amp; Preferences</span>
+          </div>
+          <div class="workspace-pill">
+            <img src="${BRAND_LOGO_URL}" alt="VYOM" style="width:24px;height:auto;object-fit:contain;flex-shrink:0;" />
+            <div style="flex:1;min-width:0;">
+              <div class="truncate" style="font-size:0.78rem;font-weight:600;color:var(--text-primary);">Local Workspace</div>
+              <div class="truncate" id="sidebar-status-sub" style="font-size:0.68rem;color:var(--text-secondary);">Desktop Ready</div>
+            </div>
+            <button class="btn btn-icon" id="sidebar-pause-quick" onclick="togglePauseApp()" title="Pause or Resume Assistant" style="width:28px;height:28px;" aria-label="Pause assistant">
+              ${icon('pause', 13)}
+            </button>
+          </div>
         </div>
       </aside>
 
       <header class="topbar">
-        <span class="topbar-title" id="page-title">Home</span>
-        <div class="topbar-actions">
-          <div class="privacy-pill" id="mic-privacy-pill" title="Microphone privacy status">
-            <span id="mic-privacy-icon">${icon('micOff', 14)}</span>
-            <span id="mic-privacy-label">Mic Inactive</span>
+        <div class="topbar-breadcrumb">
+          <span class="breadcrumb-root">VYOM</span>
+          <span style="color:var(--text-muted);">/</span>
+          <span class="topbar-title" id="page-title">Assistant</span>
+          <div id="assistant-mode-switch" class="flex items-center gap-1" style="margin-left:12px;">
+            <button class="btn btn-ghost btn-sm" id="btn-mode-orb" onclick="navigateTo('home')" style="padding:4px 10px;font-size:0.74rem;">Orb</button>
+            <button class="btn btn-ghost btn-sm" id="btn-mode-chat" onclick="navigateTo('assistant')" style="padding:4px 10px;font-size:0.74rem;">Chat</button>
           </div>
-          <div class="status-pill" title="Active AI provider">
+        </div>
+
+        <div class="topbar-actions">
+          <div class="privacy-pill" id="mic-privacy-pill" title="Real-time microphone privacy status">
+            <span id="mic-privacy-icon">${icon('micOff', 14)}</span>
+            <span id="mic-privacy-label">Mic Off (PTT)</span>
+          </div>
+          <div class="status-pill" title="Connected AI provider" style="cursor:pointer;" onclick="openSettingsTab('providers')">
             <span class="status-dot online" id="online-dot"></span>
             <span id="topbar-provider-label">Checking AI...</span>
           </div>
-          <button class="btn btn-ghost btn-sm" onclick="bridge.showFloatingAssistant()" title="Show Floating Assistant">${icon('maximize', 15)} Floating</button>
-          <button class="btn btn-ghost btn-sm" onclick="bridge.hideToTray()" title="Minimize dashboard to background tray">${icon('eyeOff', 15)} Tray</button>
-          <button class="btn btn-ghost btn-sm" onclick="openSettingsTab('providers')" title="Settings">${icon('settings', 16)}</button>
+          <button class="btn btn-ghost btn-sm" onclick="bridge.showFloatingAssistant()" title="Open Floating Assistant">${icon('maximize', 14)} Floating</button>
+          <button class="btn btn-ghost btn-sm" onclick="bridge.hideToTray()" title="Minimize to System Tray">${icon('eyeOff', 14)} Tray</button>
         </div>
       </header>
 
       <main class="main-content" id="main-content"></main>
+
+      <aside class="right-panel" id="right-panel">
+        <div class="right-panel-heading">
+          <span>Your Day</span>
+          <span id="yourday-short-date" style="font-size:0.74rem;color:var(--text-secondary);font-weight:500;"></span>
+        </div>
+
+        <div class="panel-card" id="datetime-card">
+          <h4>Local Date &amp; Time</h4>
+          <div id="current-time" style="font-size:1.55rem;font-weight:700;font-family:var(--font-display);color:var(--accent-cyan);"></div>
+          <div id="current-date" style="color:var(--text-secondary);margin-top:2px;font-size:0.8rem;"></div>
+        </div>
+
+        <div class="panel-card">
+          <h4>
+            <span>Weather</span>
+            <button class="btn btn-ghost btn-sm" onclick="bridge.loadWeather('')" style="padding:2px 7px;font-size:0.7rem;" title="Refresh real weather">${icon('refresh', 11)}</button>
+          </h4>
+          <div id="yourday-weather" style="font-size:0.8rem;color:var(--text-secondary);line-height:1.45;">
+            Checking weather configuration...
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h4>
+            <span>Upcoming Tasks</span>
+            <div class="flex gap-1">
+              <button class="btn btn-ghost btn-sm" onclick="openMySpaces('tasks');showTaskModal()" style="padding:2px 7px;font-size:0.7rem;">+ Add</button>
+              <button class="btn btn-ghost btn-sm" onclick="openMySpaces('tasks')" style="padding:2px 7px;font-size:0.7rem;">All</button>
+            </div>
+          </h4>
+          <div id="yourday-tasks" style="display:flex;flex-direction:column;gap:6px;font-size:0.8rem;color:var(--text-secondary);">
+            <div>No pending tasks.</div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h4>
+            <span>Reminders</span>
+            <button class="btn btn-ghost btn-sm" onclick="openMySpaces('reminders')" style="padding:2px 7px;font-size:0.7rem;">Manage</button>
+          </h4>
+          <div id="yourday-reminders" style="display:flex;flex-direction:column;gap:6px;font-size:0.8rem;color:var(--text-secondary);">
+            <div>No active reminders.</div>
+          </div>
+        </div>
+
+        <button class="btn btn-violet btn-sm w-full" id="btn-daily-briefing" onclick="runDailyBriefing()" style="justify-content:center;">
+          ${icon('sparkles', 14)} Run Daily Briefing
+        </button>
+
+        <div class="panel-card">
+          <h4>Provider &amp; Privacy</h4>
+          <div style="display:flex;flex-direction:column;gap:7px;font-size:0.78rem;">
+            <div style="display:flex;align-items:center;gap:7px;cursor:pointer;" onclick="openSettingsTab('providers')">
+              <span class="status-dot online" id="ai-status-dot"></span>
+              <span id="ai-status-text" style="font-weight:600;color:var(--text-primary);">Ready</span>
+              <span id="home-provider-name" class="truncate" style="color:var(--accent-cyan);margin-left:auto;">Checking...</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:7px;cursor:pointer;" onclick="openSettingsTab('microphone')">
+              <span id="yourday-mic-icon" style="color:var(--accent-purple);">${icon('micOff', 13)}</span>
+              <span id="yourday-mic-name" class="truncate" style="color:var(--text-secondary);flex:1;">Detecting mic...</span>
+            </div>
+            <div id="yourday-mic-wake" style="font-size:0.72rem;color:var(--text-muted);">Background wake word inactive</div>
+          </div>
+        </div>
+      </aside>
     </div>
   `;
 }
@@ -99,86 +209,43 @@ function buildShell() {
 function renderHomePage() {
   return `
     <div class="page active" id="page-home" style="padding:0;overflow:hidden;">
-      <div class="home-container" style="height:100%;padding:24px;overflow-y:auto;">
-        <div class="home-center">
-          <div class="greeting-text">
-            <h2 id="greeting-text">Good ${getGreeting()}, Welcome to VYOM</h2>
-            <p>Intelligence Beyond Boundaries — say <strong style="color:var(--accent-cyan)">Namaste Vyom</strong>, press <kbd>Ctrl+Shift+V</kbd>, or type below</p>
-          </div>
+      <div class="home-workspace">
+        <div class="greeting-text">
+          <h2 id="greeting-text">Good ${getGreeting()}, Welcome to VYOM</h2>
+          <p>Intelligence Beyond Boundaries — say <strong style="color:var(--accent-purple);">Namaste Vyom</strong>, press <kbd>Ctrl+Shift+V</kbd>, or ask below</p>
+        </div>
 
-          <div class="orb-container">
-            <canvas id="vyom-canvas"></canvas>
-            <div class="orb-status-label" id="orb-status">IDLE</div>
-          </div>
+        <div class="orb-container">
+          <canvas id="vyom-canvas"></canvas>
+          <div class="orb-status-label" id="orb-status">IDLE</div>
+        </div>
 
-          <div class="waveform-container" id="waveform-wrap">
-            <canvas id="waveform-canvas" width="400" height="56"></canvas>
-          </div>
+        <div class="waveform-container" id="waveform-wrap">
+          <canvas id="waveform-canvas" width="400" height="44"></canvas>
+        </div>
 
-          <div class="voice-controls">
-            <div class="flex items-center gap-3">
-              <button class="mic-btn" id="mic-btn" title="Push to talk" aria-label="Push to talk">${icon('mic', 24)}</button>
-              <button class="btn btn-ghost btn-sm" id="home-stop-speak-btn" style="display:none;" title="Stop speaking">${icon('volumeMute', 15)} Stop Speaking</button>
-            </div>
-            <div class="text-input-row">
-              <input type="text" id="home-input" placeholder="Ask VYOM anything or give a command..." />
-              <button class="send-btn" id="home-send-btn" title="Send" aria-label="Send message">${icon('send', 17)}</button>
-            </div>
-          </div>
-
-          <div class="quick-commands">
-            <div class="quick-cmd" data-cmd="What is the time?">${icon('clock', 13)} Time</div>
-            <div class="quick-cmd" data-cmd="Open Notepad">${icon('notes', 13)} Notepad</div>
-            <div class="quick-cmd" data-cmd="Calculate sqrt(144) + 25 * 4">${icon('calculator', 13)} Calculate</div>
-            <div class="quick-cmd" data-cmd="Search Google for AI engineering">${icon('search', 13)} Search</div>
+        <div class="voice-controls">
+          <div class="composer-bar">
+            <input type="text" id="home-input" placeholder="Ask VYOM anything or give a Windows command..." />
+            <button class="btn btn-ghost btn-sm" id="home-stop-speak-btn" style="display:none;padding:4px 9px;" title="Stop speaking">${icon('volumeMute', 14)} Stop</button>
+            <button class="mic-btn" id="mic-btn" title="Push to talk" aria-label="Push to talk">${icon('mic', 18)}</button>
+            <button class="send-btn" id="home-send-btn" title="Send" aria-label="Send message">${icon('send', 16)}</button>
           </div>
         </div>
 
-        <div class="right-panel">
-          <div class="panel-card" id="datetime-card">
-            <h4>Date &amp; Time</h4>
-            <div id="current-time" style="font-size:1.85rem;font-weight:700;font-family:var(--font-display);color:var(--accent-cyan);"></div>
-            <div id="current-date" style="color:var(--text-secondary);margin-top:4px;font-size:0.84rem;"></div>
-          </div>
-
-          <div class="panel-card">
-            <h4>Assistant &amp; AI Provider</h4>
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-              <span class="status-dot online" id="ai-status-dot"></span>
-              <span id="ai-status-text" style="font-size:0.86rem;font-weight:500;">Ready</span>
-            </div>
-            <div id="home-provider-name" style="font-size:0.8rem;color:var(--accent-cyan);margin-bottom:10px;">Checking providers...</div>
-            <div class="flex gap-2" style="flex-wrap:wrap;">
-              <button class="btn btn-ghost btn-sm" onclick="openSettingsTab('providers')">${icon('cpu', 13)} Providers</button>
-              <button class="btn btn-ghost btn-sm" onclick="navigateTo('assistant')">${icon('bot', 13)} Open Chat</button>
-            </div>
-          </div>
-
-          <div class="panel-card">
-            <h4>Quick Actions</h4>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-              <button class="btn btn-ghost btn-sm" onclick="navigateTo('notes');showNoteModal()">${icon('notes', 14)} New Note</button>
-              <button class="btn btn-ghost btn-sm" onclick="navigateTo('tasks');showTaskModal()">${icon('tasks', 14)} Add Task</button>
-              <button class="btn btn-ghost btn-sm" onclick="navigateTo('reminders');showReminderModal()">${icon('alarm', 14)} Reminder</button>
-              <button class="btn btn-ghost btn-sm" onclick="bridge.showFloatingAssistant()">${icon('maximize', 14)} Floating</button>
-            </div>
-          </div>
-
-          <div class="panel-card">
-            <h4>Overview</h4>
-            <div id="today-stats" style="display:flex;flex-direction:column;gap:6px;font-size:0.85rem;">
-              <div style="display:flex;justify-content:space-between;"><span>Pending Tasks</span><span id="stat-tasks" class="text-accent font-semibold">0</span></div>
-              <div style="display:flex;justify-content:space-between;"><span>Saved Notes</span><span id="stat-notes" class="text-accent font-semibold">0</span></div>
-              <div style="display:flex;justify-content:space-between;"><span>Active Reminders</span><span id="stat-reminders" class="text-accent font-semibold">0</span></div>
-            </div>
-          </div>
-
-          <div class="panel-card">
-            <h4>Recent Activity</h4>
-            <div id="home-recent-list" style="display:flex;flex-direction:column;gap:6px;font-size:0.82rem;color:var(--text-secondary);">
-              <div>No recent conversations yet.</div>
-            </div>
-          </div>
+        <div class="suggestion-grid">
+          <button class="suggestion-card" onclick="runDailyBriefing()">
+            <div class="suggestion-card-title">${icon('sparkles', 14)} Daily Briefing</div>
+            <div class="suggestion-card-desc">Summarize real pending tasks, active reminders &amp; weather.</div>
+          </button>
+          <button class="suggestion-card" onclick="openMySpaces('tasks')">
+            <div class="suggestion-card-title">${icon('tasks', 14)} Tasks &amp; Spaces</div>
+            <div class="suggestion-card-desc">Organize your notes, priority tasks &amp; scheduled reminders.</div>
+          </button>
+          <button class="suggestion-card" onclick="navigateTo('assistant')">
+            <div class="suggestion-card-title">${icon('bot', 14)} Conversation View</div>
+            <div class="suggestion-card-desc">Open multi-turn AI chat with streaming &amp; provider routing.</div>
+          </button>
         </div>
       </div>
     </div>
@@ -189,124 +256,125 @@ function renderAssistantPage() {
   return `<div class="page" id="page-assistant" style="padding:0;"><div id="chat-wrapper" style="height:100%;"></div></div>`;
 }
 
-function renderHistoryPage() {
+function renderMySpacesPage() {
   return `
-    <div class="page" id="page-history">
-      <div class="page-header">
-        <h2>Conversation History</h2>
+    <div class="page" id="page-my-spaces">
+      <div class="page-header" style="margin-bottom:14px;">
+        <h2>My Spaces</h2>
         <div class="page-header-actions">
-          <input type="text" id="history-search" placeholder="Filter conversations..." style="width:220px;" oninput="filterHistory(this.value)" />
-          <button class="btn btn-ghost btn-sm" onclick="bridge.loadConversations()">${icon('refresh', 15)} Refresh</button>
+          <button class="btn btn-primary btn-sm" onclick="showNoteModal()">${icon('plus', 14)} New Note</button>
+          <button class="btn btn-violet btn-sm" onclick="showTaskModal()">${icon('plus', 14)} Add Task</button>
+          <button class="btn btn-ghost btn-sm" onclick="showReminderModal()">${icon('alarm', 14)} Reminder</button>
         </div>
       </div>
-      <div id="history-list" style="display:flex;flex-direction:column;gap:10px;overflow-y:auto;flex:1;">
-        <div class="empty-state"><div class="empty-icon">${icon('history', 36)}</div><h3>Loading conversations...</h3></div>
-      </div>
-    </div>
-  `;
-}
 
-function renderNotesPage() {
-  return `
-    <div class="page" id="page-notes">
-      <div class="page-header">
-        <h2>Notes</h2>
-        <div class="page-header-actions">
-          <select id="notes-category-filter" style="width:150px;" onchange="setNoteCategoryFilter(this.value)">
+      <div class="subtabs">
+        <button class="subtab-btn active" data-space-tab="notes" onclick="openMySpaces('notes')">${icon('notes', 14)} Notes</button>
+        <button class="subtab-btn" data-space-tab="tasks" onclick="openMySpaces('tasks')">${icon('tasks', 14)} Tasks</button>
+        <button class="subtab-btn" data-space-tab="reminders" onclick="openMySpaces('reminders')">${icon('alarm', 14)} Reminders</button>
+      </div>
+
+      <div class="space-pane active" id="space-pane-notes">
+        <div class="filter-bar">
+          <select id="notes-category-filter" style="width:160px;" onchange="setNoteCategoryFilter(this.value)">
             <option value="all">All Categories</option>
           </select>
-          <input type="text" id="notes-search" placeholder="Search notes..." style="width:200px;" oninput="bridge.loadNotes(this.value)" />
-          <button class="btn btn-primary btn-sm" onclick="showNoteModal()">${icon('plus', 15)} New Note</button>
+          <input type="text" id="notes-search" placeholder="Search notes..." style="width:220px;" oninput="bridge.loadNotes(this.value)" />
+        </div>
+        <div class="notes-grid" id="notes-grid">
+          <div class="empty-state"><div class="empty-icon">${icon('notes', 36)}</div><h3>No notes yet</h3><p>Create your first note.</p></div>
         </div>
       </div>
-      <div class="notes-grid" id="notes-grid">
-        <div class="empty-state"><div class="empty-icon">${icon('notes', 36)}</div><h3>No notes yet</h3><p>Create your first note.</p></div>
-      </div>
-    </div>
-  `;
-}
 
-function renderTasksPage() {
-  return `
-    <div class="page" id="page-tasks">
-      <div class="page-header">
-        <h2>Tasks</h2>
-        <button class="btn btn-primary btn-sm" onclick="showTaskModal()">${icon('plus', 15)} Add Task</button>
-      </div>
-      <div class="stats-strip">
-        <div class="stat-box"><div class="stat-value" id="task-total">0</div><div class="stat-label">Total</div></div>
-        <div class="stat-box"><div class="stat-value" id="task-pending" style="color:var(--warning)">0</div><div class="stat-label">Pending</div></div>
-        <div class="stat-box"><div class="stat-value" id="task-done" style="color:var(--success)">0</div><div class="stat-label">Completed</div></div>
-        <div class="stat-box" style="min-width:200px;">
-          <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:8px;">
-            <span class="stat-label" style="margin:0;">Completion</span>
-            <span id="task-progress-pct" class="text-accent font-semibold">0%</span>
+      <div class="space-pane" id="space-pane-tasks">
+        <div class="stats-strip" style="margin-bottom:14px;">
+          <div class="stat-box"><div class="stat-value" id="task-total">0</div><div class="stat-label">Total</div></div>
+          <div class="stat-box"><div class="stat-value" id="task-pending" style="color:var(--warning)">0</div><div class="stat-label">Pending</div></div>
+          <div class="stat-box"><div class="stat-value" id="task-done" style="color:var(--success)">0</div><div class="stat-label">Completed</div></div>
+          <div class="stat-box" style="min-width:190px;">
+            <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:8px;">
+              <span class="stat-label" style="margin:0;">Completion</span>
+              <span id="task-progress-pct" class="text-accent font-semibold">0%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="task-progress-bar" style="width:0%"></div></div>
           </div>
-          <div class="progress-track"><div class="progress-fill" id="task-progress-bar" style="width:0%"></div></div>
+        </div>
+        <div class="filter-bar">
+          <select id="task-filter-select" style="width:150px;" onchange="setTaskFilter(this.value)">
+            <option value="all">All Tasks</option>
+            <option value="pending">Pending Only</option>
+            <option value="completed">Completed Only</option>
+          </select>
+          <select id="task-sort-select" style="width:170px;" onchange="setTaskSort(this.value)">
+            <option value="newest">Sort: Newest</option>
+            <option value="priority">Sort: High Priority</option>
+            <option value="due">Sort: Due Date</option>
+          </select>
+        </div>
+        <div class="task-list" id="task-list" style="flex:1;overflow-y:auto;">
+          <div class="empty-state"><div class="empty-icon">${icon('tasks', 36)}</div><h3>No tasks yet</h3><p>Add your first task.</p></div>
         </div>
       </div>
-      <div class="filter-bar">
-        <select id="task-filter-select" style="width:150px;" onchange="setTaskFilter(this.value)">
-          <option value="all">All Tasks</option>
-          <option value="pending">Pending Only</option>
-          <option value="completed">Completed Only</option>
-        </select>
-        <select id="task-sort-select" style="width:170px;" onchange="setTaskSort(this.value)">
-          <option value="newest">Sort: Newest</option>
-          <option value="priority">Sort: High Priority</option>
-          <option value="due">Sort: Due Date</option>
-        </select>
-      </div>
-      <div class="task-list" id="task-list" style="flex:1;">
-        <div class="empty-state"><div class="empty-icon">${icon('tasks', 36)}</div><h3>No tasks yet</h3><p>Add your first task.</p></div>
+
+      <div class="space-pane" id="space-pane-reminders">
+        <div class="reminder-list" id="reminder-list" style="flex:1;overflow-y:auto;">
+          <div class="empty-state"><div class="empty-icon">${icon('alarm', 36)}</div><h3>No reminders set</h3><p>Create a reminder to get desktop alerts.</p></div>
+        </div>
       </div>
     </div>
   `;
 }
 
-function renderRemindersPage() {
-  return `
-    <div class="page" id="page-reminders">
-      <div class="page-header">
-        <h2>Reminders</h2>
-        <button class="btn btn-primary btn-sm" onclick="showReminderModal()">${icon('plus', 15)} New Reminder</button>
-      </div>
-      <div class="reminder-list" id="reminder-list" style="flex:1;overflow-y:auto;">
-        <div class="empty-state"><div class="empty-icon">${icon('alarm', 36)}</div><h3>No reminders set</h3><p>Create a reminder to get desktop alerts.</p></div>
-      </div>
-    </div>
-  `;
-}
-
-function renderToolsPage() {
+function renderActivityPage() {
   const tools = [
-    { ic: 'calculator', name: 'Calculator',    desc: 'Safe AST math',      action: "runTool('calculator')" },
-    { ic: 'clock',      name: 'Time & Date',   desc: 'Local system clock', action: "showTimeTool()" },
-    { ic: 'cloud',      name: 'Weather',       desc: 'OpenWeatherMap',     action: "showWeatherTool()" },
-    { ic: 'globe',      name: 'Google Search', desc: 'Safe web search',    action: "promptSearch('google')" },
-    { ic: 'play',       name: 'YouTube',       desc: 'Search YouTube',     action: "promptSearch('youtube')" },
-    { ic: 'search',     name: 'Wikipedia',     desc: 'Search Wikipedia',   action: "promptSearch('wikipedia')" },
-    { ic: 'notes',      name: 'Notepad',       desc: 'Launch Notepad',     action: "bridge.openApplication('notepad')" },
-    { ic: 'calculator', name: 'Windows Calc',  desc: 'Launch Calc App',    action: "bridge.openApplication('calculator')" },
-    { ic: 'folder',     name: 'File Explorer', desc: 'Open Explorer',      action: "bridge.openApplication('file_explorer')" },
-    { ic: 'camera',     name: 'Camera',        desc: 'Launch Camera',      action: "bridge.openApplication('camera')" },
-    { ic: 'camera',     name: 'Screenshot',    desc: 'Capture on request', action: "bridge.takeScreenshot()" },
-    { ic: 'volume',     name: 'System Volume', desc: 'Adjust audio level', action: "showVolumeTool()" },
-    { ic: 'lock',       name: 'Lock Screen',   desc: 'Requires confirm',   action: "bridge.requestLockConfirm()" },
+    { ic: 'calculator', name: 'Calculator', desc: 'Safe AST math', action: "runTool('calculator')" },
+    { ic: 'clock', name: 'Time & Date', desc: 'Local system clock', action: "showTimeTool()" },
+    { ic: 'cloud', name: 'Weather', desc: 'OpenWeatherMap', action: "showWeatherTool()" },
+    { ic: 'globe', name: 'Google Search', desc: 'Safe web search', action: "promptSearch('google')" },
+    { ic: 'play', name: 'YouTube', desc: 'Search YouTube', action: "promptSearch('youtube')" },
+    { ic: 'search', name: 'Wikipedia', desc: 'Search Wikipedia', action: "promptSearch('wikipedia')" },
+    { ic: 'notes', name: 'Notepad', desc: 'Launch Notepad', action: "bridge.openApplication('notepad')" },
+    { ic: 'calculator', name: 'Windows Calc', desc: 'Launch Calc App', action: "bridge.openApplication('calculator')" },
+    { ic: 'folder', name: 'File Explorer', desc: 'Open Explorer', action: "bridge.openApplication('file_explorer')" },
+    { ic: 'camera', name: 'Camera', desc: 'Launch Camera', action: "bridge.openApplication('camera')" },
+    { ic: 'camera', name: 'Screenshot', desc: 'Capture on request', action: "bridge.takeScreenshot()" },
+    { ic: 'volume', name: 'System Volume', desc: 'Adjust audio level', action: "showVolumeTool()" },
+    { ic: 'lock', name: 'Lock Screen', desc: 'Requires confirm', action: "bridge.requestLockConfirm()" },
   ];
+
   return `
-    <div class="page" id="page-tools">
-      <div class="page-header"><h2>Smart Tools</h2></div>
-      <div class="tools-grid">
-        ${tools.map(t => `
-          <div class="tool-card" onclick="${t.action}" role="button" tabindex="0">
-            <div class="tool-icon" style="color:var(--accent-cyan);">${icon(t.ic, 28)}</div>
-            <div class="tool-name">${t.name}</div>
-            <div class="tool-desc">${t.desc}</div>
-          </div>
-        `).join('')}
+    <div class="page" id="page-activity">
+      <div class="page-header" style="margin-bottom:14px;">
+        <h2>Activity &amp; Tools</h2>
+        <button class="btn btn-ghost btn-sm" onclick="bridge.loadConversations()">${icon('refresh', 14)} Refresh History</button>
       </div>
-      <div id="tool-output" style="margin-top:24px;"></div>
+
+      <div class="subtabs">
+        <button class="subtab-btn active" data-activity-tab="history" onclick="openActivity('history')">${icon('history', 14)} Conversation History</button>
+        <button class="subtab-btn" data-activity-tab="tools" onclick="openActivity('tools')">${icon('tools', 14)} Desktop Tools</button>
+      </div>
+
+      <div class="space-pane active" id="activity-pane-history">
+        <div class="filter-bar">
+          <input type="text" id="history-search" placeholder="Filter conversations..." style="width:260px;" oninput="filterHistory(this.value)" />
+        </div>
+        <div id="history-list" style="display:flex;flex-direction:column;gap:10px;overflow-y:auto;flex:1;">
+          <div class="empty-state"><div class="empty-icon">${icon('history', 36)}</div><h3>Loading conversations...</h3></div>
+        </div>
+      </div>
+
+      <div class="space-pane" id="activity-pane-tools" style="overflow-y:auto;">
+        <div class="tools-grid">
+          ${tools.map(t => `
+            <div class="tool-card" onclick="${t.action}" role="button" tabindex="0">
+              <div class="tool-icon" style="color:var(--accent-cyan);">${icon(t.ic, 26)}</div>
+              <div class="tool-name">${t.name}</div>
+              <div class="tool-desc">${t.desc}</div>
+            </div>
+          `).join('')}
+        </div>
+        <div id="tool-output" style="margin-top:20px;"></div>
+      </div>
     </div>
   `;
 }
@@ -314,21 +382,47 @@ function renderToolsPage() {
 function renderSettingsPage() {
   return `
     <div class="page" id="page-settings">
-      <div class="page-header">
-        <h2>Settings</h2>
+      <div class="page-header" style="margin-bottom:18px;">
+        <h2>Settings &amp; Preferences</h2>
         <button class="btn btn-ghost btn-sm" onclick="refreshSettingsAll()">${icon('refresh', 14)} Refresh Status</button>
       </div>
       <div class="settings-layout">
         <div class="settings-nav">
-          <div class="settings-nav-item active" data-tab="providers" onclick="showSettingsSection(this,'providers')">${icon('cpu', 15)} AI Providers</div>
-          <div class="settings-nav-item" data-tab="voice" onclick="showSettingsSection(this,'voice')">${icon('mic', 15)} Voice &amp; Wake Word</div>
+          <div class="settings-nav-item active" data-tab="general" onclick="showSettingsSection(this,'general')">${icon('settings', 15)} General</div>
+          <div class="settings-nav-item" data-tab="providers" onclick="showSettingsSection(this,'providers')">${icon('cpu', 15)} AI Providers</div>
+          <div class="settings-nav-item" data-tab="voice" onclick="showSettingsSection(this,'voice')">${icon('volume', 15)} Voice &amp; Wake Word</div>
+          <div class="settings-nav-item" data-tab="microphone" onclick="showSettingsSection(this,'microphone')">${icon('mic', 15)} Microphone</div>
           <div class="settings-nav-item" data-tab="appearance" onclick="showSettingsSection(this,'appearance')">${icon('sliders', 15)} Appearance</div>
-          <div class="settings-nav-item" data-tab="privacy" onclick="showSettingsSection(this,'privacy')">${icon('shield', 15)} Privacy &amp; Lifecycle</div>
-          <div class="settings-nav-item" data-tab="general" onclick="showSettingsSection(this,'general')">${icon('settings', 15)} General &amp; Weather</div>
+          <div class="settings-nav-item" data-tab="privacy" onclick="showSettingsSection(this,'privacy')">${icon('shield', 15)} Privacy &amp; Security</div>
+          <div class="settings-nav-item" data-tab="desktop" onclick="showSettingsSection(this,'desktop')">${icon('power', 15)} Desktop &amp; Startup</div>
+          <div class="settings-nav-item" data-tab="about" onclick="showSettingsSection(this,'about')">${icon('info', 15)} About VYOM</div>
         </div>
+
         <div class="settings-content" id="settings-content">
-          <!-- 8. AI Providers -->
-          <div class="settings-pane active" id="pane-providers">
+          <!-- 1. General -->
+          <div class="settings-pane active" id="pane-general">
+            <div class="settings-section">
+              <h3>General &amp; Weather Integration</h3>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Start With Greeting</h4><p>Speak welcome greeting when desktop dashboard opens</p></div>
+                <div class="setting-control"><div class="toggle on" id="toggle-greeting" onclick="toggleSetting(this,'greet_on_start')"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4>OpenWeatherMap API Key (Optional)</h4>
+                  <p id="weather-key-status">Encrypted via Windows DPAPI; never displayed after saving.</p>
+                </div>
+                <div class="flex gap-2" style="min-width:280px;">
+                  <input type="password" id="weather-key-input" placeholder="Enter OpenWeather key..." />
+                  <button class="btn btn-primary btn-sm" onclick="saveWeatherKey()">Save</button>
+                  <button class="btn btn-ghost btn-sm" onclick="bridge.clearProviderSecret('weather')">Clear</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. AI Providers -->
+          <div class="settings-pane" id="pane-providers">
             <div class="settings-section">
               <h3>Provider Selection &amp; Fallback Policy</h3>
               <div class="setting-row">
@@ -370,7 +464,7 @@ function renderSettingsPage() {
             </div>
           </div>
 
-          <!-- 9. Voice & Wake Word -->
+          <!-- 3. Voice & Wake Word -->
           <div class="settings-pane" id="pane-voice">
             <div class="settings-section">
               <h3>Background Wake Word ("Namaste Vyom" / "Hey Vyom")</h3>
@@ -391,7 +485,7 @@ function renderSettingsPage() {
               </div>
 
               <div class="setting-row">
-                <div class="setting-info"><h4>Enable Background Wake-Word</h4><p>Uses local offline Vosk grammar spotting when installed; never sends audio to cloud unless consented below.</p></div>
+                <div class="setting-info"><h4>Enable Background Wake-Word</h4><p>Uses local offline Vosk grammar spotting when installed; zero cloud audio unless consented below.</p></div>
                 <div class="setting-control"><div class="toggle" id="toggle-wakeword" onclick="toggleSetting(this,'wake_word_enabled')"></div></div>
               </div>
               <div class="setting-row">
@@ -404,6 +498,35 @@ function renderSettingsPage() {
               </div>
             </div>
 
+            <div class="settings-section">
+              <h3>Speech Synthesis (Windows SAPI5)</h3>
+              <div class="setting-row">
+                <div class="setting-info"><h4>TTS Voice</h4><p>Offline Windows SAPI5 voice for spoken replies.</p></div>
+                <div class="setting-control"><select id="tts-voice-select" onchange="bridge.updateSettings({speech_voice_id:this.value})"></select></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Speech Rate</h4><p>Words per minute (100–300)</p></div>
+                <div class="setting-control">
+                  <input type="range" id="speech-rate" min="100" max="300" value="175"
+                    oninput="document.getElementById('speech-rate-val').textContent=this.value"
+                    onchange="bridge.updateSettings({speech_rate:this.value})" />
+                  <span id="speech-rate-val" style="font-size:0.8rem;color:var(--accent-cyan)">175</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Speech Volume</h4><p>Voice output level</p></div>
+                <div class="setting-control">
+                  <input type="range" id="speech-volume" min="0" max="100" value="100"
+                    oninput="document.getElementById('speech-vol-val').textContent=this.value+'%'"
+                    onchange="bridge.updateSettings({speech_volume:this.value})" />
+                  <span id="speech-vol-val" style="font-size:0.8rem;color:var(--accent-cyan)">100%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Microphone -->
+          <div class="settings-pane" id="pane-microphone">
             <div class="settings-section">
               <h3>Universal Microphone &amp; Audio Pipeline</h3>
               <div class="card" style="margin-bottom:16px;">
@@ -432,7 +555,7 @@ function renderSettingsPage() {
               </div>
 
               <div class="setting-row">
-                <div class="setting-info"><h4>Automatic Microphone Selection</h4><p>Automatically follow the Windows default microphone (recommended for first launch &amp; laptops).</p></div>
+                <div class="setting-info"><h4>Automatic Microphone Selection</h4><p>Follow the Windows default microphone automatically on first launch and device switches.</p></div>
                 <div class="setting-control"><div class="toggle on" id="toggle-mic-auto" onclick="toggleMicAutoSelect(this)"></div></div>
               </div>
               <div class="setting-row">
@@ -457,46 +580,18 @@ function renderSettingsPage() {
                 <div class="setting-control"><div class="toggle on" id="toggle-mic-ns" onclick="toggleSetting(this,'mic_noise_suppression')"></div></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><h4>Voice Activity Detection &amp; Echo Guard</h4><p>Gates silence cleanly and pauses wake-word monitoring during TTS speaker playback.</p></div>
+                <div class="setting-info"><h4>Voice Activity Detection &amp; Echo Guard</h4><p>Gates silence cleanly and suppresses wake-word triggers during TTS speaker playback.</p></div>
                 <div class="setting-control"><div class="toggle on" id="toggle-mic-vad" onclick="toggleSetting(this,'mic_vad_enabled')"></div></div>
-              </div>
-            </div>
-
-            <div class="settings-section">
-              <h3>Speech Synthesis</h3>
-              <div class="setting-row">
-                <div class="setting-info"><h4>TTS Voice</h4><p>Offline Windows SAPI5 voice for spoken replies.</p></div>
-                <div class="setting-control">
-                  <select id="tts-voice-select" onchange="bridge.updateSettings({speech_voice_id:this.value})"></select>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-info"><h4>Speech Rate</h4><p>Words per minute (100–300)</p></div>
-                <div class="setting-control">
-                  <input type="range" id="speech-rate" min="100" max="300" value="175"
-                    oninput="document.getElementById('speech-rate-val').textContent=this.value"
-                    onchange="bridge.updateSettings({speech_rate:this.value})" />
-                  <span id="speech-rate-val" style="font-size:0.8rem;color:var(--accent-cyan)">175</span>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-info"><h4>Speech Volume</h4><p>Voice output level</p></div>
-                <div class="setting-control">
-                  <input type="range" id="speech-volume" min="0" max="100" value="100"
-                    oninput="document.getElementById('speech-vol-val').textContent=this.value+'%'"
-                    onchange="bridge.updateSettings({speech_volume:this.value})" />
-                  <span id="speech-vol-val" style="font-size:0.8rem;color:var(--accent-cyan)">100%</span>
-                </div>
               </div>
             </div>
           </div>
 
-          <!-- 10. Appearance -->
+          <!-- 5. Appearance -->
           <div class="settings-pane" id="pane-appearance">
             <div class="settings-section">
               <h3>Theme &amp; 3D Visualizer</h3>
               <div class="setting-row">
-                <div class="setting-info"><h4>Application Theme</h4><p>Switch between Dark and Light mode</p></div>
+                <div class="setting-info"><h4>Application Theme</h4><p>Switch between Dark and Light appearance</p></div>
                 <div class="setting-control">
                   <select id="theme-select" onchange="applyTheme(this.value);bridge.updateSettings({theme:this.value})">
                     <option value="dark">Dark (Default)</option>
@@ -505,15 +600,15 @@ function renderSettingsPage() {
                 </div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><h4>3D Orb Visualizer</h4><p>Enable interactive Three.js orb on Home</p></div>
+                <div class="setting-info"><h4>3D Orb Visualizer</h4><p>Enable interactive Three.js orb on Central Workspace</p></div>
                 <div class="setting-control"><div class="toggle on" id="toggle-3d" onclick="toggle3DEffects(this)"></div></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><h4>3D Rendering Quality</h4><p>Adjust particle count &amp; pixel density for integrated graphics</p></div>
+                <div class="setting-info"><h4>Orb Render Quality</h4><p>Low reduces pixel ratio and particle count to save CPU/GPU</p></div>
                 <div class="setting-control">
                   <select id="orb-quality-select" onchange="applyOrbQuality(this.value)">
+                    <option value="medium" selected>Medium (Recommended)</option>
                     <option value="low">Low (Power Saver)</option>
-                    <option value="medium" selected>Medium (Balanced)</option>
                     <option value="high">High</option>
                   </select>
                 </div>
@@ -525,81 +620,64 @@ function renderSettingsPage() {
             </div>
           </div>
 
-          <!-- 11. Privacy & Lifecycle -->
+          <!-- 6. Privacy & Security -->
           <div class="settings-pane" id="pane-privacy">
             <div class="settings-section">
-              <h3>Windows Startup &amp; Background Lifecycle</h3>
-              <div class="card" style="margin-bottom:16px;">
+              <h3>Credential Protection &amp; Microphone Privacy</h3>
+              <div class="card" style="margin-bottom:14px;">
                 <p style="font-size:0.85rem;color:var(--text-secondary);line-height:1.6;">
-                  <strong>How background mode works:</strong> Closing the main dashboard hides the window to the Windows system tray so VYOM can listen for <em>"Namaste Vyom"</em> or <kbd>Ctrl+Shift+V</kbd>. Choosing <strong>Quit VYOM Completely</strong> terminates the process and stops all wake-word monitoring.
+                  All API keys (Gemini, Groq, OpenRouter, OpenWeather) are encrypted at rest via <strong>Windows DPAPI</strong> and never echoed back to the frontend. Offline Vosk wake-word detection sends zero microphone audio over the network.
                 </p>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><h4>Launch VYOM When Windows Starts</h4><p>Registers standard-user HKCU startup entry (--background); no admin rights needed.</p></div>
-                <div class="setting-control"><div class="toggle" id="toggle-startup" onclick="toggleStartupSetting(this)"></div></div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-info"><h4>Background Controls</h4><p>Control window visibility, listening state, and full shutdown</p></div>
-                <div class="flex gap-2" style="flex-wrap:wrap;">
-                  <button class="btn btn-ghost btn-sm" onclick="bridge.hideToTray()">${icon('eyeOff', 14)} Hide to Tray</button>
-                  <button class="btn btn-ghost btn-sm" onclick="bridge.stopListening()">${icon('micOff', 14)} Stop Listening</button>
-                  <button class="btn btn-ghost btn-sm" id="btn-pause-app" onclick="togglePauseApp()">${icon('pause', 14)} Pause Assistant</button>
-                  <button class="btn btn-danger btn-sm" onclick="confirmQuitApp()">${icon('power', 14)} Quit VYOM</button>
-                </div>
-              </div>
-            </div>
-            <div class="settings-section">
-              <h3>Local Data Privacy</h3>
-              <div style="display:flex;gap:12px;flex-wrap:wrap;">
+                <div class="setting-info"><h4>Clear Local Assistant Data</h4><p>Permanently remove local conversations, notes, tasks, and reminders from SQLite</p></div>
                 <button class="btn btn-danger btn-sm" onclick="confirmClearData()">${icon('trash', 14)} Clear All Local Data</button>
               </div>
             </div>
           </div>
 
-          <!-- General & Weather -->
-          <div class="settings-pane" id="pane-general">
+          <!-- 7. Desktop & Startup -->
+          <div class="settings-pane" id="pane-desktop">
             <div class="settings-section">
-              <h3>General &amp; Weather</h3>
-              <div class="setting-row">
-                <div class="setting-info"><h4>Start With Greeting</h4><p>Speak welcome greeting when dashboard opens</p></div>
-                <div class="setting-control"><div class="toggle on" id="toggle-greeting" onclick="toggleSetting(this,'greet_on_start')"></div></div>
+              <h3>Windows Startup &amp; Background Tray Lifecycle</h3>
+              <div class="card" style="margin-bottom:16px;">
+                <p style="font-size:0.85rem;color:var(--text-secondary);line-height:1.6;">
+                  Closing the main dashboard hides the window to the Windows system tray so VYOM can listen for <em>"Namaste Vyom"</em> or <kbd>Ctrl+Shift+V</kbd>. Choosing <strong>Quit VYOM</strong> terminates the process and stops background monitoring completely.
+                </p>
               </div>
               <div class="setting-row">
-                <div class="setting-info">
-                  <h4>OpenWeatherMap API Key (Optional)</h4>
-                  <p id="weather-key-status">Encrypted via Windows DPAPI; never shown after saving.</p>
-                </div>
-                <div class="flex gap-2" style="min-width:280px;">
-                  <input type="password" id="weather-key-input" placeholder="Enter OpenWeather key..." />
-                  <button class="btn btn-primary btn-sm" onclick="saveWeatherKey()">Save</button>
-                  <button class="btn btn-ghost btn-sm" onclick="bridge.clearProviderSecret('weather')">Clear</button>
+                <div class="setting-info"><h4>Launch VYOM When Windows Starts</h4><p>Registers standard-user HKCU startup entry (--background); no admin privileges required.</p></div>
+                <div class="setting-control"><div class="toggle" id="toggle-startup" onclick="toggleStartupSetting(this)"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Desktop Controls</h4><p>Control window visibility, floating widget, assistant pause, and shutdown</p></div>
+                <div class="flex gap-2" style="flex-wrap:wrap;">
+                  <button class="btn btn-ghost btn-sm" onclick="bridge.hideToTray()">${icon('eyeOff', 14)} Hide to Tray</button>
+                  <button class="btn btn-ghost btn-sm" onclick="bridge.showFloatingAssistant()">${icon('maximize', 14)} Floating Assistant</button>
+                  <button class="btn btn-ghost btn-sm" id="btn-pause-app" onclick="togglePauseApp()">${icon('pause', 14)} Pause Assistant</button>
+                  <button class="btn btn-danger btn-sm" onclick="confirmQuitApp()">${icon('power', 14)} Quit VYOM</button>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
 
-function renderAboutPage() {
-  return `
-    <div class="page" id="page-about">
-      <div style="max-width:740px;margin:0 auto;">
-        <div style="text-align:center;padding:32px 0;">
-          <img src="./branding/logo.svg" alt="VYOM Logo" width="84" height="84" style="border-radius:20px;margin-bottom:14px;" />
-          <h1 style="font-family:var(--font-display);font-size:2.6rem;background:linear-gradient(135deg,var(--accent-cyan),var(--accent-violet));-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:6px;">VYOM</h1>
-          <p style="font-size:1.05rem;color:var(--accent-purple);font-style:italic;margin-bottom:4px;">Intelligence Beyond Boundaries.</p>
-          <p style="color:var(--text-muted);font-size:0.85rem;">VYOM – Intelligent AI Voice Assistant • Version 1.0.0</p>
-        </div>
-        <div class="card" style="margin-bottom:18px;">
-          <h3 style="margin-bottom:10px;color:var(--accent-cyan);">Product Architecture</h3>
-          <p style="color:var(--text-secondary);line-height:1.7;">VYOM pairs a PySide6 Windows desktop shell, system-tray background lifecycle, and bottom-left floating assistant with a modular AI provider layer (Google Gemini, Groq, OpenRouter, and local Ollama), Windows DPAPI credential protection, offline Vosk wake-word support, and a Three.js reactive orb.</p>
-        </div>
-        <div class="card">
-          <h3 style="margin-bottom:10px;color:var(--accent-cyan);">Voice Activation &amp; Privacy</h3>
-          <p style="color:var(--text-secondary);line-height:1.7;">Say <strong>"Namaste Vyom"</strong> or <strong>"Hey Vyom"</strong> while background wake-word is enabled, press <kbd>Ctrl+Shift+V</kbd>, or use Push-to-Talk. Offline Vosk grammar spotting runs 100% locally with zero cloud audio transmission. Completely quitting VYOM stops all background listening.</p>
+          <!-- 8. About VYOM -->
+          <div class="settings-pane" id="pane-about">
+            <div style="text-align:center;padding:18px 0 22px;">
+              <img src="${BRAND_LOGO_URL}" alt="VYOM Logo" style="width:152px;max-width:50vw;height:auto;object-fit:contain;display:block;margin:0 auto 12px;" />
+              <div style="font-family:var(--font-display);font-size:2rem;font-weight:700;letter-spacing:0.16em;color:var(--text-primary);">VYOM</div>
+              <div style="font-size:0.82rem;letter-spacing:0.14em;text-transform:uppercase;color:var(--accent-purple);margin-top:4px;">Intelligence Beyond Boundaries.</div>
+              <p style="color:var(--text-muted);font-size:0.82rem;margin-top:6px;">VYOM – Intelligent AI Voice Assistant • Version 1.0.0</p>
+            </div>
+            <div class="card" style="margin-bottom:14px;">
+              <h4 style="color:var(--accent-cyan);margin-bottom:8px;">Product Architecture</h4>
+              <p style="font-size:0.86rem;color:var(--text-secondary);line-height:1.6;">VYOM pairs a PySide6 Windows desktop shell, system-tray background lifecycle, and bottom-left floating assistant with modular AI routing (Google Gemini, Groq, OpenRouter, local Ollama), Windows DPAPI secret storage, offline Vosk wake-word spotting, universal Windows microphone support, and a real-time Three.js 3D orb.</p>
+            </div>
+            <div class="card">
+              <h4 style="color:var(--accent-cyan);margin-bottom:8px;">Voice Activation &amp; Privacy</h4>
+              <p style="font-size:0.86rem;color:var(--text-secondary);line-height:1.6;">Say <strong>"Namaste Vyom"</strong> or <strong>"Hey Vyom"</strong> when wake-word monitoring is enabled, press <kbd>Ctrl+Shift+V</kbd>, or use Push-to-Talk. Completely quitting VYOM terminates all background audio capture.</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -615,13 +693,9 @@ function init() {
   main.innerHTML = [
     renderHomePage(),
     renderAssistantPage(),
-    renderHistoryPage(),
-    renderNotesPage(),
-    renderTasksPage(),
-    renderRemindersPage(),
-    renderToolsPage(),
+    renderMySpacesPage(),
+    renderActivityPage(),
     renderSettingsPage(),
-    renderAboutPage(),
   ].join('');
 
   setupOrb();
@@ -644,14 +718,15 @@ function init() {
     bridge.loadMicDevices();
     bridge.loadMicStatus();
     bridge.loadVoices();
-  }, 400);
+    bridge.loadWeather('');
+  }, 350);
 }
 
 function setupOrb() {
   if (!VyomScene.isWebGLAvailable()) {
     const c = document.getElementById('vyom-canvas');
     if (c) {
-      c.outerHTML = `<div style="width:320px;height:320px;border-radius:50%;background:radial-gradient(circle,rgba(0,217,255,0.2),rgba(139,92,246,0.2),transparent);border:2px solid rgba(0,217,255,0.3);display:flex;align-items:center;justify-content:center;"><img src="./branding/logo.svg" alt="VYOM" width="80" height="80"/></div>`;
+      c.outerHTML = `<div style="width:240px;height:240px;display:flex;align-items:center;justify-content:center;"><img src="${BRAND_LOGO_URL}" alt="VYOM" style="width:180px;height:auto;object-fit:contain;"/></div>`;
     }
     return;
   }
@@ -661,7 +736,12 @@ function setupOrb() {
     if (!canvas.dataset.orbBound) {
       canvas.dataset.orbBound = '1';
       canvas.addEventListener('click', () => {
+        if (appPaused) {
+          notifications?.show('VYOM Paused', 'Resume VYOM before using voice.', 'warning');
+          return;
+        }
         if (appState.get('assistantState') === 'idle') bridge.activateMic();
+        else if (appState.get('assistantState') === 'listening') bridge.stopMic();
       });
     }
   }
@@ -682,7 +762,6 @@ function setupNav() {
     const item = e.target.closest('[data-page]');
     if (item) navigateTo(item.dataset.page);
   });
-  document.getElementById('sidebar-toggle-btn').addEventListener('click', toggleSidebar);
 
   const homeInput = document.getElementById('home-input');
   const homeSend = document.getElementById('home-send-btn');
@@ -690,14 +769,6 @@ function setupNav() {
     homeSend.addEventListener('click', () => sendHomeMessage());
     homeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendHomeMessage(); });
   }
-  document.querySelectorAll('#page-home .quick-cmd').forEach(el => {
-    el.addEventListener('click', () => {
-      if (el.dataset.cmd && homeInput) {
-        homeInput.value = el.dataset.cmd;
-        sendHomeMessage();
-      }
-    });
-  });
 
   const micBtn = document.getElementById('mic-btn');
   if (micBtn) {
@@ -709,7 +780,6 @@ function setupNav() {
   const stopSpeakBtn = document.getElementById('home-stop-speak-btn');
   if (stopSpeakBtn) stopSpeakBtn.addEventListener('click', () => bridge.stopSpeaking());
 
-  // Global keyboard shortcuts inside dashboard
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeModal();
     if (e.ctrlKey && e.key.toLowerCase() === 'k') {
@@ -732,52 +802,39 @@ function sendHomeMessage() {
   input.value = '';
   chatInterface?.addExternalUserMessage(text);
   bridge.sendMessage(text);
+  navigateTo('assistant');
 }
+
+function newConversationFromSidebar() {
+  bridge.newConversation();
+  chatInterface?.clearChat();
+  navigateTo('assistant');
+}
+window.newConversationFromSidebar = newConversationFromSidebar;
+
+function runDailyBriefing() {
+  const pending = tasksCache.filter(t => !t.is_completed);
+  const activeRem = remindersCache.filter(r => !r.is_dismissed);
+  const wText = weatherCache && weatherCache.available
+    ? `${weatherCache.city}: ${weatherCache.temp} C (${weatherCache.description})`
+    : 'Weather unavailable (configure OpenWeather API key for forecast)';
+
+  const summary = `Give me a crisp daily briefing from my current real data: Pending tasks (${pending.length}): ${
+    pending.slice(0, 4).map(t => t.title).join('; ') || 'none'
+  }. Active reminders (${activeRem.length}): ${
+    activeRem.slice(0, 3).map(r => r.title).join('; ') || 'none'
+  }. Weather: ${wText}.`;
+
+  chatInterface?.addExternalUserMessage('Daily Briefing');
+  bridge.sendMessage(summary);
+  navigateTo('assistant');
+}
+window.runDailyBriefing = runDailyBriefing;
 
 function setupBridgeListeners() {
   bridge.on('assistantStateChanged', (state) => {
     appState.set('assistantState', state);
-    if (scene) scene.setState(state);
-
-    const lbl = document.getElementById('orb-status');
-    if (lbl) {
-      const labels = {
-        idle: 'IDLE', activating: 'ACTIVATING', listening: 'LISTENING',
-        processing: 'THINKING', speaking: 'SPEAKING', confirmation: 'CONFIRM', error: 'ERROR', success: 'DONE',
-      };
-      lbl.textContent = labels[state] || state.toUpperCase();
-      lbl.style.color = {
-        idle: 'var(--accent-cyan)', listening: 'var(--accent-cyan)',
-        processing: 'var(--accent-violet)', speaking: 'var(--accent-purple)',
-        confirmation: 'var(--warning)', error: 'var(--error)', success: 'var(--success)',
-      }[state] || 'var(--accent-cyan)';
-    }
-
-    const micBtn = document.getElementById('mic-btn');
-    if (micBtn) {
-      micBtn.classList.toggle('listening', state === 'listening');
-      micBtn.innerHTML = state === 'listening' ? icon('stop', 22) : icon('mic', 24);
-    }
-    const stopSpeakBtn = document.getElementById('home-stop-speak-btn');
-    if (stopSpeakBtn) stopSpeakBtn.style.display = state === 'speaking' ? 'inline-flex' : 'none';
-
-    const waveWrap = document.getElementById('waveform-wrap');
-    if (waveWrap) waveWrap.classList.toggle('active', state === 'listening' || state === 'speaking');
-    if (waveform) {
-      if (state === 'listening' || state === 'speaking') waveform.activate();
-      else waveform.deactivate();
-    }
-
-    const dot = document.getElementById('ai-status-dot');
-    const txt = document.getElementById('ai-status-text');
-    if (dot && txt) {
-      dot.className = `status-dot ${state === 'idle' ? 'online' : state}`;
-      txt.textContent = {
-        idle: 'Ready', listening: 'Listening...', processing: 'Thinking...',
-        speaking: 'Speaking...', confirmation: 'Awaiting Confirmation', error: 'Attention Needed',
-      }[state] || state;
-    }
-    updateMicPrivacyIndicator();
+    syncOrbAndVoiceLabels(state);
   });
 
   bridge.on('audioLevelChanged', (level) => {
@@ -789,9 +846,7 @@ function setupBridgeListeners() {
     }
   });
 
-  bridge.on('providerChanged', (label) => {
-    updateProviderLabels(label);
-  });
+  bridge.on('providerChanged', (label) => updateProviderLabels(label));
 
   bridge.on('confirmationRequested', (jsonStr) => {
     try {
@@ -811,20 +866,17 @@ function setupBridgeListeners() {
     notesCache = JSON.parse(jsonStr);
     updateNoteCategories();
     renderNotes();
-    const stat = document.getElementById('stat-notes');
-    if (stat) stat.textContent = notesCache.length;
   });
 
   bridge.on('tasksLoaded', (jsonStr) => {
     tasksCache = JSON.parse(jsonStr);
     renderTasks();
+    renderYourDayTasks();
     const pending = tasksCache.filter(t => !t.is_completed).length;
     const done = tasksCache.filter(t => t.is_completed).length;
     const total = tasksCache.length;
     const pct = total ? Math.round((done / total) * 100) : 0;
 
-    const statEl = document.getElementById('stat-tasks');
-    if (statEl) statEl.textContent = pending;
     document.getElementById('task-total') && (document.getElementById('task-total').textContent = total);
     document.getElementById('task-pending') && (document.getElementById('task-pending').textContent = pending);
     document.getElementById('task-done') && (document.getElementById('task-done').textContent = done);
@@ -835,18 +887,18 @@ function setupBridgeListeners() {
   bridge.on('remindersLoaded', (jsonStr) => {
     remindersCache = JSON.parse(jsonStr);
     renderReminders();
-    const stat = document.getElementById('stat-reminders');
-    if (stat) stat.textContent = remindersCache.filter(r => !r.is_dismissed).length;
+    renderYourDayReminders();
   });
 
   bridge.on('conversationsLoaded', (jsonStr) => {
     conversationsCache = JSON.parse(jsonStr);
     renderHistory(conversationsCache);
-    renderHomeRecent(conversationsCache);
+    renderSidebarRecent(conversationsCache);
   });
 
   bridge.on('settingsLoaded', (jsonStr) => applySettings(JSON.parse(jsonStr)));
   bridge.on('providersLoaded', (jsonStr) => renderProviders(JSON.parse(jsonStr)));
+
   bridge.on('providerTestResult', (jsonStr) => {
     const res = JSON.parse(jsonStr);
     if (res.batch) {
@@ -868,10 +920,7 @@ function setupBridgeListeners() {
     const bar = document.getElementById('vosk-dl-bar');
     const lbl = document.getElementById('vosk-dl-label');
     if (!wrap || !bar || !lbl) return;
-    if (pct < 0) {
-      wrap.style.display = 'none';
-      return;
-    }
+    if (pct < 0) { wrap.style.display = 'none'; return; }
     wrap.style.display = 'block';
     bar.style.width = `${pct}%`;
     lbl.textContent = pct >= 100 ? 'Offline Vosk model installed.' : `Downloading offline Vosk model... ${pct}%`;
@@ -921,6 +970,7 @@ function setupBridgeListeners() {
     if (lbl) lbl.textContent = st.error || st.message || (micTestRunning ? 'Listening to microphone input...' : 'Microphone test ready.');
     if (!micTestRunning && bar) bar.style.width = '0%';
     renderMicStatus();
+    updateMicPrivacyIndicator();
   });
 
   bridge.on('voicesLoaded', (jsonStr) => {
@@ -934,12 +984,19 @@ function setupBridgeListeners() {
     if (saved) sel.value = saved;
   });
 
-  bridge.on('weatherLoaded', (jsonStr) => renderWeatherToolResult(JSON.parse(jsonStr)));
+  bridge.on('weatherLoaded', (jsonStr) => {
+    weatherCache = JSON.parse(jsonStr);
+    renderYourDayWeather(weatherCache);
+    renderWeatherToolResult(weatherCache);
+  });
 
   bridge.on('appPausedChanged', (paused) => {
     appPaused = Boolean(paused);
     const btn = document.getElementById('btn-pause-app');
     if (btn) btn.innerHTML = appPaused ? `${icon('play', 14)} Resume Assistant` : `${icon('pause', 14)} Pause Assistant`;
+    const quick = document.getElementById('sidebar-pause-quick');
+    if (quick) quick.innerHTML = appPaused ? icon('play', 13) : icon('pause', 13);
+    syncOrbAndVoiceLabels(appState.get('assistantState') || 'idle');
     updateMicPrivacyIndicator();
   });
 
@@ -949,77 +1006,252 @@ function setupBridgeListeners() {
   });
 }
 
+function syncOrbAndVoiceLabels(state) {
+  const effectiveState = appPaused ? 'paused' : (state || 'idle');
+  if (scene) scene.setState(effectiveState);
+
+  const lbl = document.getElementById('orb-status');
+  if (lbl) {
+    const labels = {
+      idle: 'IDLE', activating: 'ACTIVATING', listening: 'LISTENING',
+      processing: 'PROCESSING', speaking: 'SPEAKING', paused: 'PAUSED',
+      confirmation: 'CONFIRM', error: 'ERROR', success: 'DONE',
+    };
+    lbl.textContent = labels[effectiveState] || effectiveState.toUpperCase();
+    lbl.style.color = {
+      idle: 'var(--accent-cyan)', activating: '#A78BFA', listening: 'var(--accent-cyan)',
+      processing: 'var(--accent-violet)', speaking: 'var(--accent-purple)',
+      paused: 'var(--warning)', confirmation: 'var(--warning)', error: 'var(--error)',
+    }[effectiveState] || 'var(--accent-cyan)';
+  }
+
+  const micBtn = document.getElementById('mic-btn');
+  if (micBtn) {
+    micBtn.classList.toggle('listening', effectiveState === 'listening');
+    micBtn.innerHTML = effectiveState === 'listening' ? icon('stop', 18) : icon('mic', 18);
+  }
+  const stopSpeakBtn = document.getElementById('home-stop-speak-btn');
+  if (stopSpeakBtn) stopSpeakBtn.style.display = effectiveState === 'speaking' ? 'inline-flex' : 'none';
+
+  const waveWrap = document.getElementById('waveform-wrap');
+  if (waveWrap) waveWrap.classList.toggle('active', effectiveState === 'listening' || effectiveState === 'speaking');
+  if (waveform) {
+    if (effectiveState === 'listening' || effectiveState === 'speaking') waveform.activate();
+    else waveform.deactivate();
+  }
+
+  const dot = document.getElementById('ai-status-dot');
+  const txt = document.getElementById('ai-status-text');
+  const sub = document.getElementById('sidebar-status-sub');
+  const stateCopy = {
+    idle: 'Ready', activating: 'Activating...', listening: 'Listening...',
+    processing: 'Processing...', speaking: 'Speaking...', paused: 'Paused',
+    confirmation: 'Confirming', error: 'Error',
+  }[effectiveState] || effectiveState;
+
+  if (dot && txt) {
+    dot.className = `status-dot ${effectiveState === 'idle' ? 'online' : effectiveState}`;
+    txt.textContent = stateCopy;
+  }
+  if (sub) sub.textContent = wakeStatus.listening && !appPaused ? 'Namaste Vyom Active' : stateCopy;
+  updateMicPrivacyIndicator();
+}
+
 function updateProviderLabels(label) {
   const top = document.getElementById('topbar-provider-label');
   const home = document.getElementById('home-provider-name');
   if (top) top.textContent = label || 'No Provider';
-  if (home) home.textContent = label || 'No AI Provider Configured';
+  if (home) home.textContent = label || 'Not configured';
 }
 
 function updateMicPrivacyIndicator() {
   const pill = document.getElementById('mic-privacy-pill');
   const ic = document.getElementById('mic-privacy-icon');
   const lbl = document.getElementById('mic-privacy-label');
-  if (!pill || !ic || !lbl) return;
+  const rName = document.getElementById('yourday-mic-name');
+  const rWake = document.getElementById('yourday-mic-wake');
+  const rIc = document.getElementById('yourday-mic-icon');
 
   const st = appState.get('assistantState');
-  pill.classList.remove('mic-live', 'paused');
+  let label = 'Mic Off (PTT)';
+  let wakeCopy = 'Push-to-Talk & Ctrl+Shift+V';
+  let live = false;
+  let paused = false;
 
   if (appPaused) {
-    pill.classList.add('paused');
-    ic.innerHTML = icon('pause', 14);
-    lbl.textContent = 'Assistant Paused';
+    label = 'Assistant Paused';
+    wakeCopy = 'Monitoring paused by user';
+    paused = true;
   } else if (micStatus.muted) {
-    pill.classList.add('paused');
-    ic.innerHTML = icon('micOff', 14);
-    lbl.textContent = 'Mic Muted';
+    label = 'Mic Muted';
+    wakeCopy = 'Microphone muted immediately';
+    paused = true;
   } else if (micTestRunning) {
-    pill.classList.add('mic-live');
-    ic.innerHTML = icon('mic', 14);
-    lbl.textContent = 'Testing Mic';
+    label = 'Testing Mic';
+    wakeCopy = 'Hardware level test active';
+    live = true;
   } else if (st === 'listening') {
-    pill.classList.add('mic-live');
-    ic.innerHTML = icon('mic', 14);
-    lbl.textContent = 'Mic Listening';
+    label = 'Mic Listening';
+    wakeCopy = 'Capturing spoken command';
+    live = true;
   } else if (wakeStatus.listening) {
-    pill.classList.add('mic-live');
-    ic.innerHTML = icon('mic', 14);
-    lbl.textContent = wakeStatus.mode === 'offline_vosk' ? 'Offline Wake-Word Active' : 'Cloud Wake-Word Active';
-  } else {
-    ic.innerHTML = icon('micOff', 14);
-    lbl.textContent = 'Mic Inactive';
+    label = wakeStatus.mode === 'offline_vosk' ? 'Offline Wake Active' : 'Cloud Wake Active';
+    wakeCopy = wakeStatus.mode === 'offline_vosk' ? 'Listening locally for "Namaste Vyom"' : 'Consent-gated cloud wake listening';
+    live = true;
   }
+
+  if (pill && ic && lbl) {
+    pill.classList.remove('mic-live', 'paused');
+    if (live) { pill.classList.add('mic-live'); ic.innerHTML = icon('mic', 14); }
+    else if (paused) { pill.classList.add('paused'); ic.innerHTML = icon(appPaused ? 'pause' : 'micOff', 14); }
+    else { ic.innerHTML = icon('micOff', 14); }
+    lbl.textContent = label;
+  }
+  if (rName) rName.textContent = micStatus.active_device_name || 'No mic detected';
+  if (rWake) rWake.textContent = wakeCopy;
+  if (rIc) rIc.innerHTML = icon(live ? 'mic' : 'micOff', 13);
 }
 
-// ── Navigation ───────────────────────────────────────────────
+// ── Right Panel ("Your Day") Live Renders ────────────────────
+function renderYourDayWeather(data) {
+  const el = document.getElementById('yourday-weather');
+  if (!el) return;
+  if (!data || !data.available) {
+    el.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span style="color:var(--text-muted);font-size:0.78rem;">${esc(data?.message || 'Weather API key not configured.')}</span>
+        <button class="btn btn-ghost btn-sm" onclick="openSettingsTab('general')" style="padding:3px 8px;font-size:0.72rem;flex-shrink:0;">Setup</button>
+      </div>`;
+    return;
+  }
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-weight:600;color:var(--text-primary);">${esc(data.city)}</div>
+        <div style="font-size:0.75rem;color:var(--text-secondary);text-transform:capitalize;">${esc(data.description)} • ${data.humidity}% humidity</div>
+      </div>
+      <div style="font-size:1.5rem;font-weight:700;color:var(--accent-cyan);font-family:var(--font-display);">${data.temp}°C</div>
+    </div>`;
+}
+
+function renderYourDayTasks() {
+  const el = document.getElementById('yourday-tasks');
+  if (!el) return;
+  const pending = tasksCache.filter(t => !t.is_completed);
+  if (!pending.length) {
+    el.innerHTML = `<div style="color:var(--text-muted);font-size:0.78rem;">No upcoming pending tasks.</div>`;
+    return;
+  }
+  el.innerHTML = pending.slice(0, 3).map(t => `
+    <div style="display:flex;align-items:center;gap:8px;padding:4px 0;">
+      <div class="task-checkbox" onclick="bridge.toggleTask(${t.id})" style="width:16px;height:16px;flex-shrink:0;" role="checkbox" aria-checked="false"></div>
+      <span class="truncate" style="flex:1;color:var(--text-primary);cursor:pointer;" onclick="openMySpaces('tasks');editTaskById(${t.id})">${esc(t.title)}</span>
+      <span class="task-priority priority-${t.priority}" style="font-size:0.65rem;padding:1px 6px;">${t.priority}</span>
+    </div>
+  `).join('');
+}
+
+function renderYourDayReminders() {
+  const el = document.getElementById('yourday-reminders');
+  if (!el) return;
+  const active = remindersCache.filter(r => !r.is_dismissed);
+  if (!active.length) {
+    el.innerHTML = `<div style="color:var(--text-muted);font-size:0.78rem;">No active reminders.</div>`;
+    return;
+  }
+  el.innerHTML = active.slice(0, 2).map(r => `
+    <div style="display:flex;align-items:center;gap:6px;padding:4px 0;">
+      <span style="color:var(--warning);flex-shrink:0;">${icon('alarm', 13)}</span>
+      <div style="flex:1;min-width:0;">
+        <div class="truncate" style="color:var(--text-primary);font-weight:500;">${esc(r.title)}</div>
+        <div style="font-size:0.68rem;color:var(--text-muted);">${formatTime(r.remind_at)}</div>
+      </div>
+      <button class="btn btn-ghost btn-sm" onclick="bridge.dismissReminder(${r.id})" style="padding:2px 6px;font-size:0.68rem;">Dismiss</button>
+    </div>
+  `).join('');
+}
+
+// ── Navigation & Subtabs ─────────────────────────────────────
 const PAGE_TITLES = {
-  home: 'Home', assistant: 'AI Assistant', history: 'Conversation History',
-  notes: 'Notes', tasks: 'Tasks', reminders: 'Reminders',
-  tools: 'Smart Tools', settings: 'Settings', about: 'About VYOM',
+  home: 'Assistant',
+  assistant: 'Assistant Chat',
+  'my-spaces': 'My Spaces',
+  activity: 'Activity & Tools',
+  settings: 'Settings & Preferences',
 };
 
 function navigateTo(pageId) {
+  if (pageId === 'notes' || pageId === 'tasks' || pageId === 'reminders') {
+    openMySpaces(pageId);
+    return;
+  }
+  if (pageId === 'history' || pageId === 'tools') {
+    openActivity(pageId);
+    return;
+  }
+  if (pageId === 'about') {
+    openSettingsTab('about');
+    return;
+  }
+
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   const target = document.getElementById(`page-${pageId}`);
   if (target) target.classList.add('active');
+
+  const navPage = (pageId === 'assistant') ? 'home' : pageId;
   document.querySelectorAll('.nav-item').forEach(item => {
-    item.classList.toggle('active', item.dataset.page === pageId);
+    item.classList.toggle('active', item.dataset.page === navPage);
   });
   document.getElementById('page-title').textContent = PAGE_TITLES[pageId] || pageId;
   appState.set('activePage', pageId);
 
+  // Three-column right panel is shown on Assistant views (home & chat)
+  const showRight = (pageId === 'home' || pageId === 'assistant');
+  document.getElementById('app-shell')?.classList.toggle('with-right-panel', showRight);
+
+  const switcher = document.getElementById('assistant-mode-switch');
+  if (switcher) switcher.style.display = showRight ? 'flex' : 'none';
+  const btnOrb = document.getElementById('btn-mode-orb');
+  const btnChat = document.getElementById('btn-mode-chat');
+  if (btnOrb && btnChat) {
+    btnOrb.style.borderColor = pageId === 'home' ? 'var(--border-violet)' : '';
+    btnOrb.style.color = pageId === 'home' ? 'var(--text-primary)' : '';
+    btnChat.style.borderColor = pageId === 'assistant' ? 'var(--border-violet)' : '';
+    btnChat.style.color = pageId === 'assistant' ? 'var(--text-primary)' : '';
+  }
+
   if (scene) scene.setPaused(pageId !== 'home');
 
-  if (pageId === 'notes') bridge.loadNotes('');
-  if (pageId === 'tasks') bridge.loadTasks();
-  if (pageId === 'reminders') bridge.loadReminders();
-  if (pageId === 'history') bridge.loadConversations();
+  if (pageId === 'my-spaces') {
+    bridge.loadNotes('');
+    bridge.loadTasks();
+    bridge.loadReminders();
+  }
+  if (pageId === 'activity') bridge.loadConversations();
   if (pageId === 'settings') refreshSettingsAll();
 }
 window.navigateTo = navigateTo;
 
+function openMySpaces(tab = 'notes') {
+  activeSpaceTab = tab;
+  navigateTo('my-spaces');
+  document.querySelectorAll('[data-space-tab]').forEach(b => b.classList.toggle('active', b.dataset.spaceTab === tab));
+  document.querySelectorAll('#page-my-spaces .space-pane').forEach(p => p.classList.toggle('active', p.id === `space-pane-${tab}`));
+}
+window.openMySpaces = openMySpaces;
+
+function openActivity(tab = 'history') {
+  activeActivityTab = tab;
+  navigateTo('activity');
+  document.querySelectorAll('[data-activity-tab]').forEach(b => b.classList.toggle('active', b.dataset.activityTab === tab));
+  document.querySelectorAll('#page-activity .space-pane').forEach(p => p.classList.toggle('active', p.id === `activity-pane-${tab}`));
+}
+window.openActivity = openActivity;
+
 function openSettingsTab(tab) {
-  navigateTo('settings');
+  if (appState.get('activePage') !== 'settings') {
+    navigateTo('settings');
+  }
   const nav = document.querySelector(`.settings-nav-item[data-tab="${tab}"]`);
   if (nav) showSettingsSection(nav, tab);
 }
@@ -1036,16 +1268,6 @@ function refreshSettingsAll() {
 }
 window.refreshSettingsAll = refreshSettingsAll;
 
-function toggleSidebar() {
-  const sidebar = document.getElementById('sidebar');
-  const shell = document.getElementById('app-shell');
-  const ic = document.getElementById('toggle-icon');
-  const isOpen = sidebar.classList.toggle('open');
-  shell.classList.toggle('sidebar-open', isOpen);
-  ic.innerHTML = isOpen ? icon('chevronLeft', 18) : icon('chevronRight', 18);
-  appState.set('sidebarOpen', isOpen);
-}
-
 // ── Notes ────────────────────────────────────────────────────
 function updateNoteCategories() {
   const sel = document.getElementById('notes-category-filter');
@@ -1056,10 +1278,7 @@ function updateNoteCategories() {
   sel.value = cats.includes(noteCategoryFilter) ? noteCategoryFilter : 'all';
 }
 
-function setNoteCategoryFilter(cat) {
-  noteCategoryFilter = cat;
-  renderNotes();
-}
+function setNoteCategoryFilter(cat) { noteCategoryFilter = cat; renderNotes(); }
 window.setNoteCategoryFilter = setNoteCategoryFilter;
 
 function renderNotes() {
@@ -1122,11 +1341,8 @@ function renderTasks() {
   if (taskFilter === 'completed') items = items.filter(t => t.is_completed);
 
   const prioRank = { high: 0, medium: 1, low: 2 };
-  if (taskSort === 'priority') {
-    items.sort((a, b) => (prioRank[a.priority] ?? 1) - (prioRank[b.priority] ?? 1));
-  } else if (taskSort === 'due') {
-    items.sort((a, b) => (a.due_date || '9999-99-99').localeCompare(b.due_date || '9999-99-99'));
-  }
+  if (taskSort === 'priority') items.sort((a, b) => (prioRank[a.priority] ?? 1) - (prioRank[b.priority] ?? 1));
+  else if (taskSort === 'due') items.sort((a, b) => (a.due_date || '9999-99-99').localeCompare(b.due_date || '9999-99-99'));
 
   if (!items.length) {
     listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">${icon('tasks', 36)}</div><h3>No matching tasks</h3><p>Add a task or switch filters.</p></div>`;
@@ -1232,7 +1448,7 @@ window.editReminderById = (id) => {
   if (r) showReminderModal(r.id, r.title, r.description || '', r.remind_at || '');
 };
 
-// ── History ──────────────────────────────────────────────────
+// ── History & Sidebar Recents ────────────────────────────────
 function filterHistory(q) {
   const term = (q || '').trim().toLowerCase();
   const filtered = term ? conversationsCache.filter(c => (c.title || '').toLowerCase().includes(term)) : conversationsCache;
@@ -1258,21 +1474,22 @@ function renderHistory(conversations) {
   `).join('');
 }
 
-function renderHomeRecent(conversations) {
-  const box = document.getElementById('home-recent-list');
+function renderSidebarRecent(conversations) {
+  const box = document.getElementById('sidebar-recent-list');
   if (!box) return;
   if (!conversations.length) {
-    box.innerHTML = `<div>No recent conversations yet.</div>`;
+    box.innerHTML = `<div style="font-size:0.76rem;color:var(--text-muted);padding:6px 10px;">No recent chats yet.</div>`;
     return;
   }
-  box.innerHTML = conversations.slice(0, 3).map(c => `
-    <div style="cursor:pointer;padding:6px 8px;border-radius:8px;background:var(--bg-secondary);" onclick="bridge.loadConversation(${c.id});navigateTo('assistant')">
-      <div class="truncate" style="color:var(--text-primary);font-weight:500;">${esc(c.title)}</div>
+  box.innerHTML = conversations.slice(0, 8).map(c => `
+    <div class="recent-conv-item" onclick="bridge.loadConversation(${c.id});navigateTo('assistant')" title="${esc(c.title)}">
+      <span style="color:var(--text-muted);flex-shrink:0;">${icon('bot', 12)}</span>
+      <span class="recent-conv-title">${esc(c.title)}</span>
     </div>
   `).join('');
 }
 
-// ── AI Providers & Voice Status ──────────────────────────────
+// ── AI Providers, Wake Word & Universal Mic ──────────────────
 function renderProviders(payload) {
   providersState = payload;
   updateProviderLabels(payload.active_label);
@@ -1300,28 +1517,16 @@ function renderProviders(payload) {
           </div>
           <span class="badge ${badgeClass}">${esc(p.status_text)}</span>
         </div>
-
-        <div style="font-size:0.78rem;color:var(--text-secondary);line-height:1.45;">
-          ${esc(p.free_tier?.summary || '')}
-        </div>
-
+        <div style="font-size:0.78rem;color:var(--text-secondary);line-height:1.45;">${esc(p.free_tier?.summary || '')}</div>
         ${p.is_local ? `
-          <div>
-            <label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Ollama Base URL</label>
-            <input type="text" id="prov-url-${p.id}" value="${esc(p.masked_credential || 'http://localhost:11434')}" />
-          </div>
+          <div><label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Ollama Base URL</label>
+            <input type="text" id="prov-url-${p.id}" value="${esc(p.masked_credential || 'http://localhost:11434')}" /></div>
         ` : `
-          <div>
-            <label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">API Key ${p.masked_credential ? `(Saved: ${esc(p.masked_credential)})` : ''}</label>
-            <input type="password" id="prov-key-${p.id}" placeholder="${p.masked_credential ? esc(p.masked_credential) + ' (enter new key to replace)' : 'Paste API key...'}" />
-          </div>
+          <div><label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">API Key ${p.masked_credential ? `(Saved: ${esc(p.masked_credential)})` : ''}</label>
+            <input type="password" id="prov-key-${p.id}" placeholder="${p.masked_credential ? esc(p.masked_credential) + ' (enter new key to replace)' : 'Paste API key...'}" /></div>
         `}
-
-        <div>
-          <label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Model</label>
-          <select id="prov-model-${p.id}">${modelOptions}</select>
-        </div>
-
+        <div><label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Model</label>
+          <select id="prov-model-${p.id}">${modelOptions}</select></div>
         <div class="flex gap-2" style="flex-wrap:wrap;margin-top:auto;">
           <button class="btn btn-primary btn-sm" onclick="saveProvider('${p.id}')">Save</button>
           <button class="btn btn-ghost btn-sm" onclick="bridge.testProvider('${p.id}')">Test</button>
@@ -1335,9 +1540,8 @@ function renderProviders(payload) {
 window.saveProvider = (pid) => {
   const model = document.getElementById(`prov-model-${pid}`)?.value || '';
   const payload = { provider_id: pid, model };
-  if (pid === 'ollama') {
-    payload.base_url = document.getElementById(`prov-url-${pid}`)?.value?.trim() || 'http://localhost:11434';
-  } else {
+  if (pid === 'ollama') payload.base_url = document.getElementById(`prov-url-${pid}`)?.value?.trim() || 'http://localhost:11434';
+  else {
     const keyVal = document.getElementById(`prov-key-${pid}`)?.value?.trim() || '';
     if (keyVal) payload.api_key = keyVal;
   }
@@ -1361,17 +1565,13 @@ function renderWakeWordStatus() {
     ptt: 'Push-to-Talk & Global Hotkey (Background listening inactive)',
   }[wakeStatus.mode] || wakeStatus.mode;
 
-  const modelPart = wakeStatus.model_installed
-    ? `Model installed: ${wakeStatus.model_name}`
-    : 'Offline Vosk model not installed';
+  const modelPart = wakeStatus.model_installed ? `Model installed: ${wakeStatus.model_name}` : 'Offline Vosk model not installed';
   const cpuPart = wakeStatus.listening ? ` • Est. CPU: ${wakeStatus.cpu_percent || 0}%` : '';
   const errPart = wakeStatus.mic_error ? ` • Warning: ${wakeStatus.mic_error}` : '';
   el.textContent = `${modeLabel} • ${modelPart}${cpuPart}${errPart}`;
 
   const dlBtn = document.getElementById('btn-download-vosk');
-  if (dlBtn) {
-    dlBtn.style.display = wakeStatus.model_installed ? 'none' : 'inline-flex';
-  }
+  if (dlBtn) dlBtn.style.display = wakeStatus.model_installed ? 'none' : 'inline-flex';
   renderMicStatus();
 }
 
@@ -1383,33 +1583,22 @@ function renderMicStatus() {
   const muteBtn = document.getElementById('btn-mic-mute');
   if (!nameEl) return;
 
-  const typeLabel = {
-    builtin: 'Built-in', usb: 'USB Mic', wired: 'Wired Headset',
-    bluetooth: 'Bluetooth', other: 'Audio Input',
-  }[micStatus.active_device_type] || 'Audio Input';
-
+  const typeLabel = { builtin: 'Built-in', usb: 'USB Mic', wired: 'Wired Headset', bluetooth: 'Bluetooth', other: 'Audio Input' }[micStatus.active_device_type] || 'Audio Input';
   nameEl.textContent = micStatus.active_device_name || 'No Microphone Found';
   if (typeEl) typeEl.textContent = typeLabel;
-
   if (badgeEl) {
     if (micStatus.muted) badgeEl.textContent = 'Muted';
     else if (micTestRunning) badgeEl.textContent = 'Testing Input';
     else if (wakeStatus.listening) badgeEl.textContent = 'Wake Monitoring';
     else badgeEl.textContent = 'Ready (PTT / On-Demand)';
   }
-
   if (muteBtn) {
-    muteBtn.innerHTML = micStatus.muted
-      ? `${icon('mic', 14)} Unmute Mic`
-      : `${icon('micOff', 14)} Mute Mic`;
+    muteBtn.innerHTML = micStatus.muted ? `${icon('mic', 14)} Unmute Mic` : `${icon('micOff', 14)} Mute Mic`;
   }
-
   if (detailEl) {
-    const parts = [];
-    parts.push(micStatus.selection_mode === 'preferred' ? 'Mode: Preferred Device' : 'Mode: Automatic (Windows Default)');
+    const parts = [micStatus.selection_mode === 'preferred' ? 'Mode: Preferred Device' : 'Mode: Automatic (Windows Default)'];
     if (micStatus.active_samplerate) parts.push(`${micStatus.active_samplerate} Hz`);
-    if (micStatus.permission_allowed === false) parts.push(`Privacy: ${micStatus.permission_reason}`);
-    else parts.push('Windows Mic Privacy: Allowed');
+    parts.push(micStatus.permission_allowed === false ? `Privacy: ${micStatus.permission_reason}` : 'Windows Mic Privacy: Allowed');
     if (micStatus.fallback_active && micStatus.fallback_reason) parts.push(micStatus.fallback_reason);
     detailEl.textContent = parts.join(' • ');
   }
@@ -1443,14 +1632,8 @@ window.onMicDeviceSelect = (uid) => {
   }
 };
 
-window.toggleMicMute = () => {
-  bridge.setMicMuted(!micStatus.muted);
-};
-
-window.toggleMicTest = () => {
-  if (micTestRunning) bridge.stopMicTest();
-  else bridge.startMicTest();
-};
+window.toggleMicMute = () => bridge.setMicMuted(!micStatus.muted);
+window.toggleMicTest = () => (micTestRunning ? bridge.stopMicTest() : bridge.startMicTest());
 
 // ── Settings Sync ────────────────────────────────────────────
 function setToggleState(id, enabled) {
@@ -1478,7 +1661,6 @@ function applySettings(settings) {
 
   const autoMode = (settings.microphone_selection_mode || 'auto') !== 'preferred';
   setToggleState('toggle-mic-auto', autoMode);
-
   const mSel = document.getElementById('mic-device-select');
   if (mSel) {
     if (settings.microphone_device_uid !== undefined) mSel.dataset.savedUid = settings.microphone_device_uid;
@@ -1516,10 +1698,7 @@ function applySettings(settings) {
   }
   if (settings.speech_voice_id !== undefined) {
     const vSel = document.getElementById('tts-voice-select');
-    if (vSel) {
-      vSel.dataset.saved = settings.speech_voice_id;
-      vSel.value = settings.speech_voice_id;
-    }
+    if (vSel) { vSel.dataset.saved = settings.speech_voice_id; vSel.value = settings.speech_voice_id; }
   }
   if (settings.OPENWEATHER_API_KEY_STATUS) {
     const owStatus = document.getElementById('weather-key-status');
@@ -1541,10 +1720,7 @@ function applyTheme(theme) {
 }
 window.applyTheme = applyTheme;
 
-function applyOrbQuality(q) {
-  if (scene) scene.setQuality(q);
-  bridge.updateSettings({ orb_quality: q });
-}
+function applyOrbQuality(q) { if (scene) scene.setQuality(q); bridge.updateSettings({ orb_quality: q }); }
 window.applyOrbQuality = applyOrbQuality;
 
 function toggleReducedMotion(el) {
@@ -1568,19 +1744,14 @@ function toggleStartupSetting(el) {
 }
 window.toggleStartupSetting = toggleStartupSetting;
 
-function togglePauseApp() {
-  bridge.setAppPaused(!appPaused);
-}
+function togglePauseApp() { bridge.setAppPaused(!appPaused); }
 window.togglePauseApp = togglePauseApp;
 
 function toggle3DEffects(el) {
   el.classList.toggle('on');
   const enabled = el.classList.contains('on');
-  if (!enabled) {
-    if (scene) { scene.destroy(); scene = null; }
-  } else if (!scene) {
-    setupOrb();
-  }
+  if (!enabled && scene) { scene.destroy(); scene = null; }
+  else if (enabled && !scene) setupOrb();
   bridge.updateSettings({ orb_3d_enabled: enabled.toString() });
 }
 window.toggle3DEffects = toggle3DEffects;
@@ -1598,42 +1769,29 @@ function saveWeatherKey() {
   if (!val) return;
   bridge.updateSettings({ OPENWEATHER_API_KEY: val });
   document.getElementById('weather-key-input').value = '';
-  setTimeout(() => bridge.loadSettings(), 300);
+  setTimeout(() => { bridge.loadSettings(); bridge.loadWeather(''); }, 300);
 }
 window.saveWeatherKey = saveWeatherKey;
 
 function confirmClearData() {
-  showConfirmModal(
-    'Clear Local Data',
-    'Permanently delete all local notes, tasks, reminders, and conversations?',
-    () => {
-      bridge.clearAllData();
-      navigateTo('home');
-    }
-  );
+  showConfirmModal('Clear Local Data', 'Permanently delete all local notes, tasks, reminders, and conversations?', () => {
+    bridge.clearAllData();
+    navigateTo('home');
+  });
 }
 window.confirmClearData = confirmClearData;
 
 function confirmQuitApp() {
-  showConfirmModal(
-    'Quit VYOM Completely',
-    'This will stop background wake-word listening and exit VYOM completely.',
-    () => bridge.quitApplication()
-  );
+  showConfirmModal('Quit VYOM Completely', 'This will stop background wake-word listening and exit VYOM completely.', () => bridge.quitApplication());
 }
 window.confirmQuitApp = confirmQuitApp;
 
 // ── Smart Tools ──────────────────────────────────────────────
 function runTool(tool) {
   if (tool === 'calculator') {
-    showModal('Safe Math Calculator', `
-      <input id="modal-calc-expr" type="text" placeholder="e.g. sqrt(144) + 25 * 4" />
-    `, () => {
+    showModal('Safe Math Calculator', `<input id="modal-calc-expr" type="text" placeholder="e.g. sqrt(144) + 25 * 4" />`, () => {
       const expr = document.getElementById('modal-calc-expr').value.trim();
-      if (expr) {
-        bridge.sendMessage(`Calculate ${expr}`);
-        navigateTo('assistant');
-      }
+      if (expr) { bridge.sendMessage(`Calculate ${expr}`); navigateTo('assistant'); }
       closeModal();
     });
   }
@@ -1641,9 +1799,7 @@ function runTool(tool) {
 window.runTool = runTool;
 
 function promptSearch(engine) {
-  showModal(`Search ${engine[0].toUpperCase() + engine.slice(1)}`, `
-    <input id="modal-search-q" type="text" placeholder="Enter search query..." />
-  `, () => {
+  showModal(`Search ${engine[0].toUpperCase() + engine.slice(1)}`, `<input id="modal-search-q" type="text" placeholder="Enter search query..." />`, () => {
     const q = document.getElementById('modal-search-q').value.trim();
     if (q) bridge.webSearch(engine, q);
     closeModal();
@@ -1652,9 +1808,7 @@ function promptSearch(engine) {
 window.promptSearch = promptSearch;
 
 function showWeatherTool() {
-  showModal('Check Weather', `
-    <input id="modal-weather-city" type="text" placeholder="City name (leave empty for default)" />
-  `, () => {
+  showModal('Check Weather', `<input id="modal-weather-city" type="text" placeholder="City name (leave empty for default)" />`, () => {
     const city = document.getElementById('modal-weather-city').value.trim();
     bridge.loadWeather(city);
     closeModal();
@@ -1676,8 +1830,7 @@ function renderWeatherToolResult(data) {
         <div style="color:var(--text-secondary);font-size:0.9rem;">${esc(data.description)} • Humidity ${data.humidity}% • Wind ${data.wind_speed} m/s</div>
       </div>
       <div style="font-size:2.4rem;font-weight:800;color:var(--accent-cyan);font-family:var(--font-display);">${data.temp}°C</div>
-    </div>
-  `;
+    </div>`;
 }
 
 function showVolumeTool() {
@@ -1702,8 +1855,7 @@ function showTimeTool() {
     <div class="card" style="text-align:center;padding:28px;">
       <div style="font-size:2.8rem;font-weight:800;color:var(--accent-cyan);font-family:var(--font-display);">${now.toLocaleTimeString()}</div>
       <div style="color:var(--text-secondary);margin-top:6px;">${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</div>
-    </div>
-  `;
+    </div>`;
 }
 window.showTimeTool = showTimeTool;
 
@@ -1729,28 +1881,19 @@ function showModal(title, body, onConfirm, onCancel = null, confirmLabel = 'Save
         <button class="btn btn-ghost" id="modal-cancel-btn">Cancel</button>
         <button class="btn btn-primary" id="modal-confirm-btn">${esc(confirmLabel)}</button>
       </div>
-    </div>
-  `;
+    </div>`;
   overlay.addEventListener('click', (e) => { if (e.target === overlay) cancelModal(); });
   overlay.querySelector('#modal-close-x').addEventListener('click', cancelModal);
   overlay.querySelector('#modal-cancel-btn').addEventListener('click', cancelModal);
-  overlay.querySelector('#modal-confirm-btn').addEventListener('click', () => {
-    if (_currentModalConfirm) _currentModalConfirm();
-  });
+  overlay.querySelector('#modal-confirm-btn').addEventListener('click', () => { if (_currentModalConfirm) _currentModalConfirm(); });
   document.body.appendChild(overlay);
 }
 
 function showConfirmModal(title, message, onConfirm, onCancel = null) {
-  showModal(
-    title,
-    `<p style="color:var(--text-secondary);line-height:1.6;">${esc(message)}</p>`,
-    () => {
-      closeModal();
-      onConfirm?.();
-    },
-    onCancel,
-    'Confirm'
-  );
+  showModal(title, `<p style="color:var(--text-secondary);line-height:1.6;">${esc(message)}</p>`, () => {
+    closeModal();
+    onConfirm?.();
+  }, onCancel, 'Confirm');
 }
 
 function closeModal() {
@@ -1758,25 +1901,20 @@ function closeModal() {
   _currentModalConfirm = null;
   _currentModalCancel = null;
 }
-function cancelModal() {
-  const fn = _currentModalCancel;
-  closeModal();
-  fn?.();
-}
+function cancelModal() { const fn = _currentModalCancel; closeModal(); fn?.(); }
 window.closeModal = closeModal;
 window.cancelModal = cancelModal;
 
 // ── Utilities ────────────────────────────────────────────────
-function getGreeting() {
-  const h = new Date().getHours();
-  return h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening';
-}
+function getGreeting() { const h = new Date().getHours(); return h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening'; }
 function updateClock() {
   const now = new Date();
   const timeEl = document.getElementById('current-time');
   const dateEl = document.getElementById('current-date');
+  const shortEl = document.getElementById('yourday-short-date');
   if (timeEl) timeEl.textContent = now.toLocaleTimeString();
   if (dateEl) dateEl.textContent = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  if (shortEl) shortEl.textContent = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 function esc(str) {
   return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');

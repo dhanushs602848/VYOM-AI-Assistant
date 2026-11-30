@@ -1,4 +1,6 @@
 """
+Hari Om 
+
 VYOM – Intelligent AI Voice Assistant
 Main Windows desktop entry point with single-instance protection,
 system tray lifecycle, global hotkey, and floating bottom-left assistant.
@@ -15,6 +17,7 @@ from backend.config import (
     APP_ORG,
     APP_USER_MODEL_ID,
     APP_VERSION,
+    build_brand_qicon,
     resource_path,
 )
 
@@ -46,6 +49,7 @@ from backend.system.hotkey import GlobalHotkeyManager
 from backend.system.single_instance import SingleInstanceManager
 from backend.tray import VYOMSystemTray
 from backend.ui.floating_widget import FloatingAssistantWidget
+from backend.ui.splash import VYOMSplashScreen
 
 
 def _parse_args(argv):
@@ -70,11 +74,9 @@ def main():
     app.setOrganizationName(APP_ORG)
     app.setQuitOnLastWindowClosed(False)
 
-    icon_ico = resource_path("assets/branding/icon.ico")
-    icon_png = resource_path("assets/branding/icon.png")
-    icon_path = icon_ico if icon_ico.exists() else icon_png
-    if icon_path.exists():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    brand_icon = build_brand_qicon()
+    if not brand_icon.isNull():
+        app.setWindowIcon(brand_icon)
 
     # Single-instance guard
     single_instance = SingleInstanceManager()
@@ -83,7 +85,15 @@ def main():
         sys.exit(0)
     single_instance.start_listening()
 
+    splash = None
+    if not start_hidden:
+        splash = VYOMSplashScreen()
+        splash.show()
+        splash.set_progress(25, "Initializing VYOM services & voice pipeline...")
+
     window = VYOMMainWindow(start_hidden=start_hidden)
+    if splash:
+        splash.set_progress(65, "Loading workspace & assistant interface...")
     tray = VYOMSystemTray(parent=app)
     floating = FloatingAssistantWidget()
     hotkey = GlobalHotkeyManager(app)
@@ -172,7 +182,16 @@ def main():
     if start_hidden:
         tray.notify_minimized_to_tray()
     else:
-        window.show()
+        shown = [False]
+        def _reveal_main():
+            if shown[0]:
+                return
+            shown[0] = True
+            window.show()
+            if splash:
+                splash.finish_smooth()
+        window.frontend_ready.connect(_reveal_main)
+        QTimer.singleShot(4500, _reveal_main)
 
     sys.exit(app.exec())
 

@@ -1,21 +1,33 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="VYOM – Intelligent AI Voice Assistant. Intelligence Beyond Boundaries." />
   <title>VYOM – Intelligent AI Voice Assistant</title>
-  <link rel="icon" type="image/svg+xml" href="./branding/logo.svg" />
+  <link rel="icon" type="image/png" href="./assets/branding/vyom-logo.png" />
+  <link rel="alternate icon" type="image/png" href="./assets/branding/icon-small.png" />
   <script src="./qwebchannel.js"></script>
   <script>
     if (typeof QWebChannel === 'undefined') {
       document.write('<script src="qrc:///qtwebchannel/qwebchannel.js"><\\/script>');
     }
   </script>
-  <script type="module" crossorigin src="./assets/index-DlQjfubD.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-Dds14-4X.css">
+  <script type="module" crossorigin src="./assets/index-8mxrx4a-.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B7F1JoXB.css">
 </head>
-<body>
-  <div id="app"></div>
+
+<body style="background:#080B14;margin:0;">
+  <div id="app">
+    <div
+      style="position:fixed;inset:0;width:100vw;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(circle at 50% 42%,rgba(139,92,246,0.14),#080B14 68%);color:#F8FAFC;font-family:'Segoe UI','Inter',sans-serif;">
+      <img src="./assets/branding/vyom-logo.png" alt="VYOM" style="width:168px;height:auto;object-fit:contain;" />
+      <div style="font-size:1.45rem;font-weight:700;letter-spacing:0.22em;">VYOM</div>
+      <div style="font-size:0.75rem;color:#A78BFA;letter-spacing:0.16em;">INTELLIGENCE BEYOND BOUNDARIES.</div>
+      <p style="font-size:0.82rem;color:#94A3B8;margin-top:6px;">Loading workspace...</p>
+    </div>
+  </div>
 </body>
+
 </html>

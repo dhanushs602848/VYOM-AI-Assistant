@@ -175,3 +175,33 @@ class TestProductivityAndBridgeSecurity:
         from backend.system.startup import build_startup_command
         cmd = build_startup_command()
         assert "--background" in cmd
+
+    def test_official_branding_assets_and_splash(self):
+        from PySide6.QtWidgets import QApplication
+        from backend.config import build_brand_qicon, resource_path
+        from backend.ui.splash import VYOMSplashScreen
+        from backend.ui.floating_widget import FloatingAssistantWidget
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        for rel in (
+            "assets/branding/vyom-logo.png",
+            "assets/branding/icon.png",
+            "assets/branding/icon-small.png",
+            "assets/branding/icon-tray.png",
+            "assets/branding/splash-logo.png",
+            "assets/branding/icon.ico",
+            "frontend/dist/assets/branding/vyom-logo.png",
+        ):
+            p = resource_path(rel)
+            assert p.exists() and p.stat().st_size > 0, f"Missing branding asset: {rel}"
+
+        icon = build_brand_qicon(prefer_tray=True)
+        assert not icon.isNull()
+
+        fw = FloatingAssistantWidget()
+        assert fw._orb._pixmap is not None and not fw._orb._pixmap.isNull()
+
+        splash = VYOMSplashScreen()
+        splash.set_progress(60, "Testing splash screen...")
+        assert splash._logo_lbl.pixmap() is not None and not splash._logo_lbl.pixmap().isNull()
+        splash.close()

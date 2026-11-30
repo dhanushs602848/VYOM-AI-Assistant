@@ -32,6 +32,34 @@ def resource_path(relative_path: str) -> Path:
     return get_bundle_root() / relative_path
 
 
+def build_brand_qicon(prefer_tray: bool = False):
+    """Build a multi-resolution QIcon from VYOM's bundled branding assets."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QIcon
+
+    icon = QIcon()
+    candidates = [
+        ("assets/branding/icon-tray.png", 32),
+        ("assets/branding/icon-small.png", 64),
+        ("assets/branding/vyom-logo.png", 713),
+    ]
+    if not prefer_tray:
+        candidates = [
+            ("assets/branding/icon-small.png", 64),
+            ("assets/branding/vyom-logo.png", 713),
+            ("assets/branding/icon-tray.png", 32),
+        ]
+    for rel, size in candidates:
+        p = resource_path(rel)
+        if p.exists():
+            icon.addFile(str(p), QSize(size, size))
+
+    ico = resource_path("assets/branding/icon.ico")
+    if ico.exists():
+        icon.addFile(str(ico))
+    return icon
+
+
 def get_data_dir() -> Path:
     """
     Return writable directory for user data (SQLite DB, logs, downloaded models).

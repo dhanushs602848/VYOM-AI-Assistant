@@ -13,8 +13,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -41,16 +40,18 @@ STATE_META = {
 
 
 class _OrbBadge(QWidget):
-    """Paints the VYOM SVG logo surrounded by an audio-reactive state ring."""
+    """Paints the exact official VYOM logo surrounded by an audio-reactive state ring."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(46, 46)
+        self.setFixedSize(48, 48)
         self._state = "idle"
         self._level = 0.0
         self._pulse_phase = 0.0
-        svg_path = resource_path("assets/branding/logo.svg")
-        self._svg = QSvgRenderer(str(svg_path)) if svg_path.exists() else None
+        logo_file = resource_path("assets/branding/vyom-logo.png")
+        if not logo_file.exists():
+            logo_file = resource_path("assets/branding/icon.png")
+        self._pixmap = QPixmap(str(logo_file)) if logo_file.exists() else None
         self._anim_timer = QTimer(self)
         self._anim_timer.setInterval(45)
         self._anim_timer.timeout.connect(self._tick)
@@ -80,20 +81,28 @@ class _OrbBadge(QWidget):
         col = QColor(hex_col)
 
         cx, cy = self.width() / 2.0, self.height() / 2.0
-        ring_r = 19.0 + (self._level * 3.5 if self._state in ("listening", "speaking") else 0.0)
+        ring_r = 21.0 + (self._level * 2.5 if self._state in ("listening", "speaking") else 0.0)
         glow_col = QColor(col)
-        glow_col.setAlpha(70 + int(self._level * 120))
-        p.setPen(QPen(glow_col, 2.5))
+        glow_col.setAlpha(85 + int(self._level * 120))
+        p.setPen(QPen(glow_col, 2.2))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QRectF(cx - ring_r, cy - ring_r, ring_r * 2, ring_r * 2))
 
-        logo_rect = QRectF(cx - 15, cy - 15, 30, 30)
-        if self._svg and self._svg.isValid():
-            self._svg.render(p, logo_rect)
+        if self._pixmap and not self._pixmap.isNull():
+            # Preserve exact aspect ratio and full uncropped artwork inside ring
+            box = 28
+            scaled = self._pixmap.scaled(
+                box, box,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            x = int(cx - scaled.width() / 2)
+            y = int(cy - scaled.height() / 2)
+            p.drawPixmap(x, y, scaled)
         else:
             p.setBrush(col)
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(logo_rect)
+            p.drawEllipse(QRectF(cx - 14, cy - 14, 28, 28))
 
 
 class FloatingAssistantWidget(QWidget):

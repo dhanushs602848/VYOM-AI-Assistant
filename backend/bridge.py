@@ -515,17 +515,20 @@ class VYOMBridge(QObject):
 
     @Slot()
     def loadProviders(self):
-        if hasattr(self._assistant, "get_provider_manager"):
-            pm = self._assistant.get_provider_manager()
-            if pm:
-                self.providersLoaded.emit(json.dumps({
-                    "providers": pm.get_provider_summaries(),
-                    "preferred": pm.get_preferred_provider(),
-                    "priority": pm.get_priority_order(),
-                    "active_label": pm.active_label,
-                }))
-                return
-        self.providersLoaded.emit(json.dumps({"providers": [], "preferred": "auto", "priority": [], "active_label": "Unavailable"}))
+        def _fetch():
+            if hasattr(self._assistant, "get_provider_manager"):
+                pm = self._assistant.get_provider_manager()
+                if pm:
+                    summaries, active = pm.get_provider_summaries_and_label()
+                    self.providersLoaded.emit(json.dumps({
+                        "providers": summaries,
+                        "preferred": pm.get_preferred_provider(),
+                        "priority": pm.get_priority_order(),
+                        "active_label": active,
+                    }))
+                    return
+            self.providersLoaded.emit(json.dumps({"providers": [], "preferred": "auto", "priority": [], "active_label": "Unavailable"}))
+        threading.Thread(target=_fetch, daemon=True).start()
 
     @Slot(str)
     def saveProviderConfig(self, payload_json: str):
@@ -795,9 +798,11 @@ class VYOMBridge(QObject):
 
     @Slot()
     def loadVoices(self):
-        self._assistant._lazy_init()
-        voices = self._assistant._tts.get_voices() if self._assistant._tts else []
-        self.voicesLoaded.emit(json.dumps(voices))
+        def _fetch():
+            self._assistant._lazy_init()
+            voices = self._assistant._tts.get_voices() if self._assistant._tts else []
+            self.voicesLoaded.emit(json.dumps(voices))
+        threading.Thread(target=_fetch, daemon=True).start()
 
     # ── Utilities ─────────────────────────────────────────────────────────────
 

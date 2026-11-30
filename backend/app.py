@@ -8,8 +8,7 @@ from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtCore import QUrl, QTimer, Signal
 from PySide6.QtGui import QIcon
-
-from backend.config import APP_FULL_NAME, resource_path
+from backend.config import APP_FULL_NAME, build_brand_qicon, resource_path
 from backend.core.assistant import VYOMAssistant
 from backend.bridge import VYOMBridge
 from backend.event_manager import events
@@ -22,6 +21,7 @@ FRONTEND_DEV = resource_path("frontend/index.html")
 
 class VYOMMainWindow(QMainWindow):
     minimized_to_tray = Signal()
+    frontend_ready = Signal()
 
     def __init__(self, start_hidden: bool = False):
         super().__init__()
@@ -31,11 +31,9 @@ class VYOMMainWindow(QMainWindow):
         self.setMinimumSize(1120, 700)
         self.resize(1400, 900)
 
-        icon_ico = resource_path("assets/branding/icon.ico")
-        icon_png = resource_path("assets/branding/icon.png")
-        icon_path = icon_ico if icon_ico.exists() else icon_png
-        if icon_path.exists():
-            self.setWindowIcon(QIcon(str(icon_path)))
+        brand_icon = build_brand_qicon()
+        if not brand_icon.isNull():
+            self.setWindowIcon(brand_icon)
 
         self._setup_ui()
         self._setup_backend()
@@ -111,11 +109,13 @@ code{background:#0d1420;padding:3px 7px;border-radius:4px;color:#A78BFA}
     def _on_load_finished(self, success: bool):
         if success:
             print("[App] Frontend loaded successfully.")
+            self.frontend_ready.emit()
             from backend.database.db_manager import db
             if not self._start_hidden and db.get_setting("greet_on_start", "true") != "false":
                 QTimer.singleShot(1200, self._bridge.greet)
         else:
             print("[App] Frontend load failed.")
+            self.frontend_ready.emit()
 
     def _start_services(self):
         RemindersModule.start_polling(self._on_reminder_fired)

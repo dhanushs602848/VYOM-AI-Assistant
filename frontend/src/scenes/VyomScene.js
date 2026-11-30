@@ -105,16 +105,15 @@ export class VyomScene {
           float n = noise(normal * 2.0 + uTime * 0.3);
           vNoise = n;
 
-          // Listening: ripple outward
-          float listenPulse = uState == 1.0 ? sin(uTime * 4.0 + length(position) * 6.0) * 0.08 : 0.0;
-          // Speaking: amplitude-driven displacement
-          float speakDisp = uState == 3.0 ? uAmplitude * n * 0.25 : 0.0;
-          // Processing: fast rotate distortion
-          float procDisp  = uState == 2.0 ? n * 0.12 : 0.0;
-          // Idle: gentle breathing
-          float idleDisp  = uState == 0.0 ? n * 0.05 + sin(uTime * 0.8) * 0.03 : 0.0;
+          // Idle / Paused / Activating / Listening / Processing / Speaking
+          float listenPulse = uState == 1.0 ? sin(uTime * 4.2 + length(position) * 6.0) * 0.08 : 0.0;
+          float actPulse    = uState == 5.0 ? sin(uTime * 7.0 + length(position) * 4.0) * 0.10 : 0.0;
+          float speakDisp   = uState == 3.0 ? uAmplitude * n * 0.25 : 0.0;
+          float procDisp    = uState == 2.0 ? n * 0.12 : 0.0;
+          float pausedDisp  = uState == 6.0 ? sin(uTime * 0.35) * 0.015 : 0.0;
+          float idleDisp    = uState == 0.0 ? n * 0.05 + sin(uTime * 0.8) * 0.03 : 0.0;
 
-          float disp = listenPulse + speakDisp + procDisp + idleDisp;
+          float disp = listenPulse + actPulse + speakDisp + procDisp + pausedDisp + idleDisp;
           vec3 newPos = position + normal * disp;
           vPos = newPos;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(newPos, 1.0);
@@ -135,10 +134,14 @@ export class VyomScene {
           vec3 viewDir = normalize(cameraPosition - vPos);
           float fresnel = pow(1.0 - dot(vNormal, viewDir), 2.5);
 
-          // Color selection by state
+          // Color selection by state (0=idle,1=listen,2=process,3=speak,4=error,5=activating,6=paused)
           vec3 col;
           if (uState == 4.0) {
             col = uColorError;
+          } else if (uState == 6.0) {
+            col = mix(vec3(0.24, 0.27, 0.38), uColorB, 0.25);
+          } else if (uState == 5.0) {
+            col = mix(vec3(0.55, 0.45, 0.98), uColorA, 0.65 + sin(uTime*6.0)*0.2);
           } else if (uState == 1.0) {
             col = mix(uColorA, vec3(0.5, 1.0, 1.0), vNoise * 0.5 + sin(uTime*3.0)*0.25);
           } else if (uState == 2.0) {
@@ -147,7 +150,7 @@ export class VyomScene {
             float spkMix = vNoise * uAmplitude * 2.0 + sin(uTime*6.0)*0.2;
             col = mix(uColorA, uColorB, clamp(spkMix, 0.0, 1.0));
           } else {
-            col = mix(uColorA, uColorB, vNoise * 0.5 + sin(uTime*0.5)*0.2);
+            col = mix(uColorB, uColorA, vNoise * 0.55 + sin(uTime*0.5)*0.18);
           }
 
           // Rim light / fresnel glow
@@ -159,11 +162,13 @@ export class VyomScene {
           col += core * col * 0.3;
 
           // Brightness modulation
-          float brightness = 0.75;
+          float brightness = 0.78;
           if (uState == 1.0) brightness = 1.0 + sin(uTime*4.0)*0.15;
           if (uState == 2.0) brightness = 0.9 + abs(sin(uTime*8.0))*0.4;
           if (uState == 3.0) brightness = 0.85 + uAmplitude * 0.5;
           if (uState == 4.0) brightness = 0.6 + abs(sin(uTime*2.0))*0.3;
+          if (uState == 5.0) brightness = 1.1 + abs(sin(uTime*6.0))*0.25;
+          if (uState == 6.0) brightness = 0.45;
 
           gl_FragColor = vec4(col * brightness, 0.9 + fresnel * 0.1);
         }
@@ -334,8 +339,8 @@ export class VyomScene {
     if (this._state === state) return;
     this._state = state;
 
-    // Map state to shader enum
-    const stateMap = { idle: 0, listening: 1, processing: 2, speaking: 3, error: 4 };
+    // Map state to shader enum (supports all 7 states)
+    const stateMap = { idle: 0, listening: 1, processing: 2, speaking: 3, error: 4, activating: 5, paused: 6 };
     if (this._orbMat) {
       this._orbMat.uniforms.uState.value = stateMap[state] ?? 0;
     }
@@ -398,47 +403,55 @@ export class VyomScene {
     this._orbMat.uniforms.uTime.value = t;
 
     // ── Core orb ──────────────────────────
+    const isActivating = this._state === 'activating';
     const isListening  = this._state === 'listening';
     const isProcessing = this._state === 'processing';
     const isSpeaking   = this._state === 'speaking';
+    const isPaused     = this._state === 'paused';
     const isError      = this._state === 'error';
 
     // Float motion (idle/speaking)
-    let targetY = Math.sin(t * 0.5) * 0.08;
+    let targetY = isPaused ? 0 : Math.sin(t * 0.5) * 0.08;
     if (isSpeaking) targetY += Math.sin(t * 8) * this._amplitude * 0.05;
     this._coreMesh.position.y += (targetY - this._coreMesh.position.y) * 0.05;
 
     // Scale
     let targetScale = 1.0;
+    if (isActivating) targetScale = 1.08 + Math.sin(t * 6) * 0.04;
     if (isListening)  targetScale = 1.05 + Math.sin(t * 3) * 0.03;
     if (isProcessing) targetScale = 1.02;
     if (isSpeaking)   targetScale = 1.0 + this._amplitude * 0.08;
+    if (isPaused)     targetScale = 0.92;
     if (isError)      targetScale = 0.95 + Math.sin(t * 5) * 0.02;
     this._coreMesh.scale.setScalar(
       this._coreMesh.scale.x + (targetScale - this._coreMesh.scale.x) * 0.1
     );
 
     // ── Inner glow ──────────────────────────
-    let glowOpacity = 0.08;
+    let glowOpacity = 0.09;
+    if (isActivating) glowOpacity = 0.18 + Math.sin(t * 6) * 0.05;
     if (isListening)  glowOpacity = 0.15 + Math.sin(t * 4) * 0.05;
     if (isProcessing) glowOpacity = 0.12 + Math.abs(Math.sin(t * 8)) * 0.08;
     if (isSpeaking)   glowOpacity = 0.1 + this._amplitude * 0.15;
+    if (isPaused)     glowOpacity = 0.03;
     if (isError)      glowOpacity = 0.1;
     this._innerGlow.material.opacity += (glowOpacity - this._innerGlow.material.opacity) * 0.1;
 
-    if (isListening || isProcessing) {
+    if (isListening || isProcessing || isActivating) {
       this._innerGlow.material.color.set(isProcessing ? '#8B5CF6' : '#00D9FF');
+    } else if (isPaused) {
+      this._innerGlow.material.color.set('#64748B');
     } else if (isError) {
       this._innerGlow.material.color.set('#EF4444');
     } else {
-      this._innerGlow.material.color.set('#00D9FF');
+      this._innerGlow.material.color.set('#8B5CF6');
     }
 
     // ── Halo ────────────────────────────────
-    this._halo.material.opacity = 0.03 + Math.sin(t * 0.5) * 0.01;
+    this._halo.material.opacity = isPaused ? 0.01 : 0.035 + Math.sin(t * 0.5) * 0.01;
 
     // ── Rings ───────────────────────────────
-    const ringSpeedMult = isProcessing ? 3.5 : isSpeaking ? 1.5 : isListening ? 1.8 : 1.0;
+    const ringSpeedMult = isPaused ? 0.15 : isActivating ? 2.5 : isProcessing ? 3.5 : isSpeaking ? 1.5 : isListening ? 1.8 : 1.0;
     this._rings.forEach((ring, i) => {
       ring.rotation.z += ring.userData.speed * 0.01 * ringSpeedMult;
       const targetOpacity = isError ? 0.1 : (i < 2 ? 0.6 + Math.sin(t + i) * 0.1 : 0.3);

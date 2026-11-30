@@ -5,7 +5,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from backend.config import APP_FULL_NAME, resource_path
+from backend.config import APP_FULL_NAME, build_brand_qicon
 
 
 class VYOMSystemTray(QObject):
@@ -26,10 +26,7 @@ class VYOMSystemTray(QObject):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
 
-        icon_ico = resource_path("assets/branding/icon.ico")
-        icon_png = resource_path("assets/branding/icon.png")
-        icon_path = icon_ico if icon_ico.exists() else icon_png
-        self._icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
+        self._icon = build_brand_qicon(prefer_tray=True)
 
         self._tray = QSystemTrayIcon(self._icon, parent)
         self._tray.setToolTip(f"{APP_FULL_NAME} — Background Ready")
@@ -109,16 +106,18 @@ class VYOMSystemTray(QObject):
     def notify_minimized_to_tray(self):
         if self._tray and not self._notified_background:
             self._notified_background = True
+            icon_arg = self._icon if (self._icon and not self._icon.isNull()) else QSystemTrayIcon.MessageIcon.Information
             self._tray.showMessage(
                 "VYOM Running in Background",
                 "VYOM stays active in the system tray. Use Ctrl+Shift+V or the wake phrase to activate.",
-                QSystemTrayIcon.MessageIcon.Information,
+                icon_arg,
                 3000,
             )
 
     def show_message(self, title: str, message: str):
         if self._tray:
-            self._tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3500)
+            icon_arg = self._icon if (self._icon and not self._icon.isNull()) else QSystemTrayIcon.MessageIcon.Information
+            self._tray.showMessage(title, message, icon_arg, 3500)
 
     def hide(self):
         if self._tray:

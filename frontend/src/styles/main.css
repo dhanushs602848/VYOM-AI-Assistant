@@ -60,10 +60,11 @@
   --transition-normal: 300ms cubic-bezier(0.4,0,0.2,1);
   --transition-slow:   500ms cubic-bezier(0.4,0,0.2,1);
 
-  /* Sidebar */
-  --sidebar-width: 240px;
-  --sidebar-collapsed: 72px;
-  --topbar-height: 60px;
+  /* Layout */
+  --sidebar-width: 216px;
+  --sidebar-collapsed: 216px;
+  --right-panel-width: 340px;
+  --topbar-height: 58px;
 }
 
 /* Light theme override */

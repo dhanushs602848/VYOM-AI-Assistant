@@ -10,7 +10,7 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from backend.ai.prompts import SYSTEM_PROMPT
-from backend.ai.providers.base import AIProvider, ProviderError
+from backend.ai.providers.base import AIProvider, ModelOption, ProviderError
 from backend.ai.providers.gemini_provider import GeminiProvider
 from backend.ai.providers.groq_provider import GroqProvider
 from backend.ai.providers.openrouter_provider import OpenRouterProvider
@@ -199,6 +199,13 @@ class ProviderManager:
 
     def get_provider_summaries(self) -> List[dict]:
         """Return safe, masked status metadata for all providers (zero secrets)."""
+        summaries, _ = self.get_provider_summaries_and_label()
+        return summaries
+
+    def get_provider_summaries_and_label(self) -> Tuple[List[dict], str]:
+        """Compute provider summaries and active label with a single Ollama probe."""
+        from backend.database.db_manager import db
+
         key_map = {
             "gemini": ("GEMINI_API_KEY", "GEMINI_API_KEY"),
             "groq": ("GROQ_API_KEY", "GROQ_API_KEY"),
@@ -208,6 +215,7 @@ class ProviderManager:
         summaries = []
         pref = self.get_preferred_provider()
         priority = self.get_priority_order()
+        ollama_state: Optional[Tuple[bool, List[str], str]] = None
 
         for pid in priority:
             p = self._providers[pid]
@@ -224,9 +232,27 @@ class ProviderManager:
                     f"Running ({len(installed)} model(s))" if running and installed
                     else ("Running (0 models installed)" if running else "Not running")
                 )
+                saved_model = (db.get_setting("OLLAMA_MODEL") or "").strip()
+                if saved_model:
+                    active_model = saved_model
+                elif installed:
+                    active_model = p.default_model if p.default_model in installed else installed[0]
+                else:
+                    active_model = p.default_model
+                models_payload = (
+                    [
+                        ModelOption(name, f"{name} (Installed)", True, "Available locally offline").to_dict()
+                        for name in installed
+                    ]
+                    if installed
+                    else [m.to_dict() for m in p.recommended_models()]
+                )
+                ollama_state = (running, installed, active_model)
             else:
                 cred_info = CredentialStore.get_masked_status(db_key, env_var=env_var)
                 status_text = "Configured" if cred_info["configured"] else "Not configured"
+                active_model = p.get_model()
+                models_payload = [m.to_dict() for m in p.list_models()]
 
             summaries.append({
                 "id": p.id,
@@ -237,13 +263,30 @@ class ProviderManager:
                 "configured": cred_info["configured"],
                 "source": cred_info["source"],
                 "masked_credential": cred_info["masked"],
-                "active_model": p.get_model(),
-                "models": [m.to_dict() for m in p.list_models()],
+                "active_model": active_model,
+                "models": models_payload,
                 "free_tier": p.get_free_tier_info(),
                 "docs_url": p.docs_url,
                 "status_text": status_text,
             })
-        return summaries
+
+        return summaries, self._compute_active_label(ollama_state)
+
+    def _compute_active_label(self, ollama_state: Optional[Tuple[bool, List[str], str]] = None) -> str:
+        if self._last_provider and self._last_provider in self._providers:
+            return f"{self._providers[self._last_provider].name} ({self._last_model})"
+        for pid in self._candidate_order():
+            p = self._providers[pid]
+            if pid == "ollama":
+                if ollama_state is not None:
+                    running, installed, model_name = ollama_state
+                    if running and installed:
+                        return f"{p.name} ({model_name})"
+                elif p.is_running() and p.list_installed_model_names():
+                    return f"{p.name} ({p.get_model()})"
+            elif p.is_configured():
+                return f"{p.name} ({p.get_model()})"
+        return "No AI Provider Configured"
 
     def test_provider(self, provider_id: str) -> dict:
         p = self._providers.get(provider_id)
@@ -273,13 +316,4 @@ class ProviderManager:
 
     @property
     def active_label(self) -> str:
-        if self._last_provider and self._last_provider in self._providers:
-            return f"{self._providers[self._last_provider].name} ({self._last_model})"
-        for pid in self._candidate_order():
-            p = self._providers[pid]
-            if pid == "ollama":
-                if p.is_running() and p.list_installed_model_names():
-                    return f"{p.name} ({p.get_model()})"
-            elif p.is_configured():
-                return f"{p.name} ({p.get_model()})"
-        return "No AI Provider Configured"
+        return self._compute_active_label()

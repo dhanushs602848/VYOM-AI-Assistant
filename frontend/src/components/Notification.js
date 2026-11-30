@@ -16,6 +16,7 @@ export class NotificationManager {
       error: icon('xCircle', 18),
       warning: icon('alert', 18),
       info: icon('info', 18),
+      brand: `<img src="./assets/branding/vyom-logo.png" alt="VYOM" style="width:20px;height:20px;object-fit:contain;display:block;" />`,
     };
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;

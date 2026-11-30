@@ -53,7 +53,7 @@ class OllamaProvider(AIProvider):
     def list_installed_model_names(self) -> List[str]:
         base = self.get_base_url()
         try:
-            resp = requests.get(f"{base}/api/tags", timeout=2.5)
+            resp = requests.get(f"{base}/api/tags", timeout=0.8)
             if resp.status_code >= 400:
                 return []
             models = resp.json().get("models") or []
@@ -64,7 +64,7 @@ class OllamaProvider(AIProvider):
     def is_running(self) -> bool:
         base = self.get_base_url()
         try:
-            resp = requests.get(f"{base}/api/version", timeout=2.0)
+            resp = requests.get(f"{base}/api/version", timeout=0.5)
             return resp.status_code == 200
         except requests.exceptions.RequestException:
             return False
