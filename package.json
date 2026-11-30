@@ -1,0 +1,14 @@
+{
+  "name": "vyom-ai-assistant",
+  "version": "1.0.0",
+  "description": "VYOM – Intelligent AI Voice Assistant",
+  "scripts": {
+    "start": "python main.py",
+    "test": "pytest tests/ -v",
+    "build:frontend": "cd frontend && npm run build",
+    "dev:frontend": "cd frontend && npm run dev",
+    "install:all": "pip install -r requirements.txt && cd frontend && npm install"
+  },
+  "author": "VYOM AI Team",
+  "license": "MIT"
+}

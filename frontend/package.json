@@ -1,0 +1,21 @@
+{
+  "name": "vyom-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "gsap": "^3.12.5",
+    "highlight.js": "^11.10.0",
+    "lucide": "^1.84.0",
+    "marked": "^13.0.0",
+    "three": "^0.168.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}
