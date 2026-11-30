@@ -7,8 +7,7 @@
 [![Python Version](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-00D9FF?logo=python)](https://python.org)
 [![PySide6](https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt6-8B5CF6?logo=qt)](https://doc.qt.io/qtforpython-6/)
 [![Three.js](https://img.shields.io/badge/3D-Three.js-00D9FF?logo=three.js)](https://threejs.org)
-[![Google Gemini](https://img.shields.io/badge/AI-Google%20Gemini-4285F4?logo=google)](https://aistudio.google.com)
-[![Tests](https://img.shields.io/badge/Tests-88%20Passed-10B981)](#testing)
+[![AI](https://img.shields.io/badge/AI-Gemini%20%7C%20Groq%20%7C%20OpenRouter%20%7C%20Ollama-4285F4)](https://ai.google.dev)
 [![License](https://img.shields.io/badge/License-MIT-gray)](#license)
 
 ---
@@ -65,21 +64,20 @@ Most desktop assistants and academic voice bot implementations suffer from:
 ## 5. Technology Stack
 
 ### Backend (Python 3.11+)
-- **Desktop Shell**: `PySide6` (Qt 6.7+) + `QWebEngineView`
-- **Bridge**: `QWebChannel` for bi-directional Python ↔ JavaScript IPC
-- **AI Service**: `google-genai` & `google-generativeai` (Google Gemini 1.5 Flash / Pro)
-- **Voice Input**: `SpeechRecognition` + `sounddevice`
-- **Voice Output**: `pyttsx3` offline text-to-speech engine
-- **Storage**: `sqlite3` with WAL mode and foreign key constraints
-- **Automation**: `pyautogui`, `webbrowser`, and `subprocess` (allowlist-restricted)
-- **Configuration**: `python-dotenv`
+- **Desktop Shell**: `PySide6` (Qt 6.7+) + `QWebEngineView` + `QSystemTrayIcon` + native bottom-left `FloatingAssistantWidget`
+- **Bridge**: `QWebChannel` for bi-directional Python ↔ JavaScript IPC (zero secrets exposed to JS)
+- **AI Providers**: `ProviderManager` supporting `google-genai` (Google Gemini), Groq, OpenRouter, and local Ollama (`qwen2.5:1.5b`) with streaming, backoff, and privacy guards
+- **Security**: Windows DPAPI (`CryptProtectData`) encryption at rest for API keys, masked credentials, allowlisted automation, and explicit confirmation before destructive actions
+- **Voice Input & Wake Word**: `Vosk` offline grammar keyword spotting (*"Namaste Vyom"* / *"Hey Vyom"*), `sounddevice` + `SpeechRecognition`, global hotkey `Ctrl+Shift+V`, and Push-to-Talk fallback
+- **Voice Output**: `pyttsx3` offline Windows SAPI5 text-to-speech with word-event audio sync
+- **Storage**: `sqlite3` with WAL mode and foreign key constraints (stored in `%LOCALAPPDATA%\VYOM` when packaged)
+- **Packaging**: Reproducible `PyInstaller` Windows build (`vyom.spec`, `build_release.py`, `installer/vyom_installer.iss`)
 
-### Frontend (Bundled WebGL)
-- **3D Graphics**: `Three.js` (WebGL 2.0 / 1.0)
-- **Build Tool**: `Vite 5` (local bundled distribution in `dist/`)
-- **Typography & Markdown**: `marked` + `highlight.js` (GitHub Dark theme)
-- **Fonts**: Inter, Manrope, Space Grotesk
-- **Animations**: CSS GPU transforms, custom WebGL vertex displacement shaders
+### Frontend (Bundled WebGL + Vector Icons)
+- **3D Graphics**: `Three.js` (WebGL 2.0 / 1.0) with configurable quality (`low`/`medium`/`high`) and auto-pause when hidden
+- **Icons**: `Lucide` vector SVG icons (zero emoji UI icons)
+- **Build Tool**: `Vite 5` (local bundled distribution in `frontend/dist/`)
+- **Markdown & Highlighting**: `marked` + `highlight.js` (GitHub Dark theme)
 
 ---
 
@@ -235,32 +233,41 @@ flowchart LR
    cd ..
    ```
 
-4. **Configure Environment Variables**:
+4. **Configure Environment Variables (or configure inside Settings → AI Providers)**:
    Copy `.env.example` to `.env`:
    ```bash
    copy .env.example .env
    ```
-   Open `.env` in any text editor and supply your Google Gemini API key:
+   Open `.env` and supply any provider keys you use (all optional; keys saved via the Settings UI are encrypted with Windows DPAPI):
    ```ini
-   GEMINI_API_KEY=your_actual_gemini_api_key_here
-   GEMINI_MODEL=gemini-1.5-flash
+   GEMINI_API_KEY=
+   GROQ_API_KEY=
+   OPENROUTER_API_KEY=
+   OLLAMA_BASE_URL=http://localhost:11434
    ```
-   *(Get your free API key at [aistudio.google.com](https://aistudio.google.com))*
 
 ---
 
-## 10. How to Run
+## 10. How to Run & Package
 
 ### Run Desktop Application:
 ```bash
 python main.py
 ```
 
-### Run Frontend in Development Mode (Optional):
-If modifying HTML/CSS/Three.js assets live with hot reload:
+### Run in Background Tray Mode:
 ```bash
-cd frontend
-npm run dev
+python main.py --background
+```
+
+### Build Windows Standalone Release (`dist/VYOM/VYOM.exe`):
+```bash
+python build_release.py
+```
+
+### Run Automated Tests:
+```bash
+python -m pytest tests/ -v
 ```
 
 ---
