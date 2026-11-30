@@ -194,26 +194,26 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 32px;
-  padding: 40px 20px;
+  gap: 14px;
+  padding: 12px 16px;
 }
 
 .greeting-text {
   text-align: center;
 }
 .greeting-text h2 {
-  font-size: 2rem;
+  font-size: 1.75rem;
   background: linear-gradient(135deg, var(--text-primary) 0%, var(--accent-cyan) 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
-.greeting-text p { color: var(--text-secondary); font-size: 1rem; }
+.greeting-text p { color: var(--text-secondary); font-size: 0.92rem; }
 
 /* ── Orb Container ───────────────────────────── */
 .orb-container {
-  width: 400px;
-  height: 400px;
+  width: clamp(230px, 34vh, 330px);
+  height: clamp(230px, 34vh, 330px);
   position: relative;
   flex-shrink: 0;
 }
@@ -225,13 +225,13 @@
 
 .orb-status-label {
   text-align: center;
-  font-size: 0.85rem;
-  font-weight: 500;
+  font-size: 0.8rem;
+  font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent-cyan);
-  margin-top: 12px;
-  opacity: 0.8;
+  margin-top: 6px;
+  opacity: 0.85;
   transition: color var(--transition-normal);
 }
 
@@ -240,13 +240,13 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
   width: 100%;
-  max-width: 500px;
+  max-width: 520px;
 }
 
 .mic-btn {
-  width: 72px; height: 72px;
+  width: 60px; height: 60px;
   border-radius: 50%;
   background: linear-gradient(135deg, var(--accent-cyan), #0097b2);
   box-shadow: 0 0 0 0 rgba(0,217,255,0.4);
@@ -305,7 +305,7 @@
 .waveform-container {
   width: 100%;
   max-width: 400px;
-  height: 60px;
+  height: 36px;
   opacity: 0;
   transition: opacity var(--transition-normal);
 }
@@ -758,3 +758,56 @@
 }
 .scroll-to-bottom.visible { opacity: 1; pointer-events: all; }
 .scroll-to-bottom:hover { transform: scale(1.1); }
+
+/* ── Additional VYOM Production Controls ─────── */
+.chat-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 24px; border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary); flex-shrink: 0;
+}
+.chat-search-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 24px; background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+}
+.privacy-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border-radius: var(--radius-full);
+  font-size: 0.78rem; font-weight: 500;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text-secondary);
+}
+.privacy-pill.mic-live {
+  border-color: rgba(0,217,255,0.45);
+  background: rgba(0,217,255,0.12);
+  color: var(--accent-cyan);
+}
+.privacy-pill.paused {
+  border-color: rgba(245,158,11,0.45);
+  background: rgba(245,158,11,0.12);
+  color: var(--warning);
+}
+.provider-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 16px;
+}
+.provider-card {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 18px; display: flex; flex-direction: column; gap: 12px;
+}
+.provider-card.preferred { border-color: var(--border-accent); box-shadow: var(--shadow-cyan); }
+.progress-track {
+  width: 100%; height: 8px; background: var(--bg-secondary);
+  border-radius: var(--radius-full); overflow: hidden; border: 1px solid var(--border);
+}
+.progress-fill {
+  height: 100%; background: linear-gradient(90deg, var(--accent-cyan), var(--accent-violet));
+  transition: width 250ms ease;
+}
+.filter-bar {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px;
+}
+.settings-pane { display: none; }
+.settings-pane.active { display: block; }
+@media (max-width: 1120px) {
+  .home-container { grid-template-columns: 1fr; }
+  .right-panel { display: grid; grid-template-columns: repeat(2, 1fr); }
+}

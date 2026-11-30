@@ -1,0 +1,118 @@
+/**
+ * VYOM – Vector Icon Utility powered by Lucide (local bundle, zero emoji UI icons).
+ */
+import {
+  Activity,
+  AlertTriangle,
+  AlarmClock,
+  ArrowDown,
+  Bot,
+  Calculator,
+  Camera,
+  Check,
+  CheckCircle2,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Cloud,
+  Copy,
+  Cpu,
+  Download,
+  Edit3,
+  EyeOff,
+  FolderOpen,
+  Globe,
+  History,
+  Home,
+  Info,
+  Lock,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  NotebookText,
+  Pause,
+  Play,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Wrench,
+  X,
+  XCircle,
+} from 'lucide';
+
+const ICONS = {
+  activity: Activity,
+  alert: AlertTriangle,
+  alarm: AlarmClock,
+  arrowDown: ArrowDown,
+  bot: Bot,
+  calculator: Calculator,
+  camera: Camera,
+  check: Check,
+  checkCircle: CheckCircle2,
+  tasks: CheckSquare,
+  chevronLeft: ChevronLeft,
+  chevronRight: ChevronRight,
+  clock: Clock,
+  cloud: Cloud,
+  copy: Copy,
+  cpu: Cpu,
+  download: Download,
+  edit: Edit3,
+  eyeOff: EyeOff,
+  folder: FolderOpen,
+  globe: Globe,
+  history: History,
+  home: Home,
+  info: Info,
+  lock: Lock,
+  maximize: Maximize2,
+  mic: Mic,
+  micOff: MicOff,
+  minimize: Minimize2,
+  notes: NotebookText,
+  pause: Pause,
+  play: Play,
+  plus: Plus,
+  power: Power,
+  refresh: RefreshCw,
+  search: Search,
+  send: Send,
+  settings: Settings,
+  shield: Shield,
+  sliders: Sliders,
+  sparkles: Sparkles,
+  stop: Square,
+  trash: Trash2,
+  volume: Volume2,
+  volumeMute: VolumeX,
+  tools: Wrench,
+  x: X,
+  xCircle: XCircle,
+};
+
+function attrsToStr(attrs = {}) {
+  return Object.entries(attrs)
+    .map(([k, v]) => `${k}="${String(v).replace(/"/g, '&quot;')}"`)
+    .join(' ');
+}
+
+export function icon(name, size = 18, className = '') {
+  const nodes = ICONS[name];
+  if (!nodes) return '';
+  const body = nodes.map(([tag, attrs]) => `<${tag} ${attrsToStr(attrs)}/>`).join('');
+  const cls = className ? ` class="vyom-icon ${className}"` : ' class="vyom-icon"';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${cls}>${body}</svg>`;
+}

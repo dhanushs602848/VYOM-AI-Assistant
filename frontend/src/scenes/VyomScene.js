@@ -17,6 +17,11 @@ export class VyomScene {
     this._particles = [];
     this._rings = [];
     this._waves = [];
+    this._quality = 'medium';
+    this._reducedMotion = false;
+    this._paused = false;
+    this._maxParticles = 150;
+    this._activeParticleLimit = 100;
 
     this._setup();
     this._buildScene();
@@ -346,10 +351,45 @@ export class VyomScene {
   }
 
   // ── Animation Loop ───────────────────────────────
+  setQuality(level) {
+    const q = ['low', 'medium', 'high'].includes(level) ? level : 'medium';
+    this._quality = q;
+    const pr = q === 'low' ? 1 : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 2);
+    this._renderer.setPixelRatio(pr);
+    this._activeParticleLimit = q === 'low' ? 45 : q === 'medium' ? 100 : 150;
+    if (this._particleGeo) {
+      this._particleGeo.setDrawRange(0, this._activeParticleLimit);
+    }
+    this._handleResize();
+  }
+
+  setReducedMotion(enabled) {
+    this._reducedMotion = Boolean(enabled);
+  }
+
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (this._paused === next) return;
+    this._paused = next;
+    if (next) {
+      if (this._animFrame) {
+        cancelAnimationFrame(this._animFrame);
+        this._animFrame = null;
+      }
+    } else if (!this._animFrame) {
+      this._clock.getDelta();
+      this._animate();
+    }
+  }
+
   _animate() {
+    if (this._paused || document.hidden) {
+      this._animFrame = null;
+      return;
+    }
     this._animFrame = requestAnimationFrame(() => this._animate());
     const t = this._clock.getElapsedTime();
-    this._update(t);
+    this._update(this._reducedMotion ? t * 0.25 : t);
     this._renderer.render(this._scene, this._camera);
   }
 
@@ -411,7 +451,8 @@ export class VyomScene {
     // ── Particles ───────────────────────────
     const pos = this._particlePositions;
     const convergeFactor = isListening ? 0.015 : 0;
-    for (let i = 0; i < this._particleCount; i++) {
+    const limit = Math.min(this._particleCount, this._activeParticleLimit);
+    for (let i = 0; i < limit; i++) {
       const ix = i*3, iy = i*3+1, iz = i*3+2;
       const phase = i * 0.5;
       pos[ix]  += Math.sin(t * 0.3 + phase) * 0.001;
@@ -491,6 +532,12 @@ export class VyomScene {
     // Resize
     this._ro = new ResizeObserver(() => this._handleResize());
     this._ro.observe(this._canvas);
+
+    this._onVisChange = () => {
+      if (document.hidden) this.setPaused(true);
+      else this.setPaused(false);
+    };
+    document.addEventListener('visibilitychange', this._onVisChange);
   }
 
   _handleResize() {
@@ -506,6 +553,7 @@ export class VyomScene {
   destroy() {
     if (this._animFrame) cancelAnimationFrame(this._animFrame);
     if (this._ro) this._ro.disconnect();
+    if (this._onVisChange) document.removeEventListener('visibilitychange', this._onVisChange);
     this._renderer.dispose();
   }
 

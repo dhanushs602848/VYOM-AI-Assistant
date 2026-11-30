@@ -1,6 +1,6 @@
 /**
  * VYOM – Bridge Service (JS side)
- * Wraps QWebChannel communication with a mock fallback for browser dev mode.
+ * Wraps QWebChannel communication with a non-network mock fallback for browser dev mode.
  */
 
 class BridgeService {
@@ -22,8 +22,7 @@ class BridgeService {
         console.log('[Bridge] QWebChannel connected.');
       });
     } else {
-      // Browser dev mode – mock bridge
-      console.warn('[Bridge] QWebChannel not available. Running in mock mode.');
+      console.warn('[Bridge] QWebChannel not available. Running in browser preview mock mode.');
       this._bridge = this._createMockBridge();
       this._ready = true;
       setTimeout(() => this._flushQueue(), 100);
@@ -33,11 +32,14 @@ class BridgeService {
   _connectSignals() {
     if (!this._bridge) return;
     const signals = [
-      'assistantResponse', 'assistantStateChanged', 'speechRecognized',
-      'ttsStarted', 'ttsFinished', 'notificationReceived',
+      'assistantResponse', 'assistantResponseChunk', 'assistantStateChanged',
+      'speechRecognized', 'ttsStarted', 'ttsFinished', 'audioLevelChanged',
+      'confirmationRequested', 'providerChanged', 'notificationReceived',
       'conversationsLoaded', 'messagesLoaded', 'notesLoaded',
       'tasksLoaded', 'remindersLoaded', 'settingsLoaded',
-      'weatherLoaded', 'microphoneDevicesLoaded',
+      'providersLoaded', 'providerTestResult', 'wakeWordStatusLoaded',
+      'voskDownloadProgress', 'startupStatusLoaded', 'weatherLoaded',
+      'microphoneDevicesLoaded', 'voicesLoaded', 'appPausedChanged',
     ];
     signals.forEach(sig => {
       if (this._bridge[sig]) {
@@ -76,113 +78,133 @@ class BridgeService {
     }
   }
 
-  // ── API ───────────────────────────────────────────
-  sendMessage(text) { this._call('sendTextMessage', text); }
-  activateMic()     { this._call('activateMicrophone'); }
-  stopMic()         { this._call('stopMicrophone'); }
-  stopSpeaking()    { this._call('stopSpeaking'); }
-  newConversation() { this._call('newConversation'); }
-  clearConversation(){ this._call('clearConversation'); }
-  loadConversations(){ this._call('loadConversations'); }
-  loadConversation(id){ this._call('loadConversation', id); }
-  deleteConversation(id){ this._call('deleteConversation', id); }
-  loadMessages()    { this._call('loadMessages'); }
-  greet()           { this._call('greet'); }
+  // ── Core Assistant ───────────────────────────────────────────
+  sendMessage(text)       { this._call('sendTextMessage', text); }
+  stopGeneration()        { this._call('stopGeneration'); }
+  confirmAction(id, ok)   { this._call('confirmAction', id, Boolean(ok)); }
+  requestLockConfirm()    { this._call('requestLockConfirmation'); }
+  activateMic()           { this._call('activateMicrophone'); }
+  stopMic()               { this._call('stopMicrophone'); }
+  stopListening()         { this._call('stopListening'); }
+  stopSpeaking()          { this._call('stopSpeaking'); }
+  newConversation()       { this._call('newConversation'); }
+  clearConversation()     { this._call('clearConversation'); }
+  loadConversations()     { this._call('loadConversations'); }
+  loadConversation(id)    { this._call('loadConversation', id); }
+  deleteConversation(id)  { this._call('deleteConversation', id); }
+  loadMessages()          { this._call('loadMessages'); }
+  greet()                 { this._call('greet'); }
 
-  createNote(title, content, category='General'){ this._call('createNote', title, content, category); }
-  loadNotes(search=''){ this._call('loadNotes', search); }
-  updateNote(id, title, content, cat){ this._call('updateNote', id, title, content, cat); }
-  deleteNote(id){ this._call('deleteNote', id); }
+  // ── Notes ────────────────────────────────────────────────────
+  createNote(title, content, category = 'General') { this._call('createNote', title, content, category); }
+  loadNotes(search = '')                           { this._call('loadNotes', search); }
+  updateNote(id, title, content, cat)              { this._call('updateNote', id, title, content, cat); }
+  deleteNote(id)                                   { this._call('deleteNote', id); }
 
-  createTask(title, desc='', priority='medium', due=''){ this._call('createTask', title, desc, priority, due); }
-  loadTasks(){ this._call('loadTasks'); }
-  completeTask(id){ this._call('completeTask', id); }
-  deleteTask(id){ this._call('deleteTask', id); }
+  // ── Tasks ────────────────────────────────────────────────────
+  createTask(title, desc = '', priority = 'medium', due = '') { this._call('createTask', title, desc, priority, due); }
+  updateTask(id, title, desc, priority, due)                  { this._call('updateTask', id, title, desc, priority, due); }
+  loadTasks()                                                 { this._call('loadTasks'); }
+  completeTask(id)                                            { this._call('completeTask', id); }
+  toggleTask(id)                                              { this._call('toggleTask', id); }
+  deleteTask(id)                                              { this._call('deleteTask', id); }
 
-  createReminder(title, desc, remind_at){ this._call('createReminder', title, desc, remind_at); }
-  loadReminders(){ this._call('loadReminders'); }
-  dismissReminder(id){ this._call('dismissReminder', id); }
-  deleteReminder(id){ this._call('deleteReminder', id); }
+  // ── Reminders ────────────────────────────────────────────────
+  createReminder(title, desc, remind_at)     { this._call('createReminder', title, desc, remind_at); }
+  updateReminder(id, title, desc, remind_at) { this._call('updateReminder', id, title, desc, remind_at); }
+  loadReminders()                            { this._call('loadReminders'); }
+  dismissReminder(id)                        { this._call('dismissReminder', id); }
+  deleteReminder(id)                         { this._call('deleteReminder', id); }
 
-  loadSettings(){ this._call('loadSettings'); }
-  updateSettings(obj){ this._call('updateSettings', JSON.stringify(obj)); }
+  // ── Settings & AI Providers ──────────────────────────────────
+  loadSettings()             { this._call('loadSettings'); }
+  updateSettings(obj)        { this._call('updateSettings', JSON.stringify(obj)); }
+  loadProviders()            { this._call('loadProviders'); }
+  saveProviderConfig(obj)    { this._call('saveProviderConfig', JSON.stringify(obj)); }
+  clearProviderSecret(id)    { this._call('clearProviderSecret', id); }
+  testProvider(id)           { this._call('testProvider', id); }
+  checkAllProviders()        { this._call('checkAllProviders'); }
 
-  loadWeather(city='Bangalore'){ this._call('loadWeather', city); }
-  loadMicDevices(){ this._call('loadMicrophoneDevices'); }
-  openApplication(name){ this._call('openApplication', name); }
-  openURL(url){ this._call('openURL', url); }
-  webSearch(engine, query){ this._call('webSearch', engine, query); }
-  takeScreenshot(){ this._call('takeScreenshot'); }
-  clearAllData(){ this._call('clearAllData'); }
+  // ── Voice, Wake Word & Lifecycle ─────────────────────────────
+  loadWakeWordStatus()       { this._call('loadWakeWordStatus'); }
+  downloadVoskModel()        { this._call('downloadVoskModel'); }
+  loadStartupStatus()        { this._call('loadStartupStatus'); }
+  setStartupEnabled(val)     { this._call('setStartupEnabled', Boolean(val)); }
+  setAppPaused(val)          { this._call('setAppPaused', Boolean(val)); }
+  hideToTray()               { this._call('hideToTray'); }
+  minimizeWindow()           { this._call('minimizeWindow'); }
+  showFloatingAssistant()    { this._call('showFloatingAssistant'); }
+  quitApplication()          { this._call('quitApplication'); }
 
-  // ── Mock Bridge (dev mode) ────────────────────────
+  // ── Utilities ────────────────────────────────────────────────
+  loadWeather(city = '')     { this._call('loadWeather', city); }
+  loadMicDevices()           { this._call('loadMicrophoneDevices'); }
+  loadVoices()               { this._call('loadVoices'); }
+  openApplication(name)      { this._call('openApplication', name); }
+  openURL(url)               { this._call('openURL', url); }
+  webSearch(engine, query)   { this._call('webSearch', engine, query); }
+  takeScreenshot()           { this._call('takeScreenshot'); }
+  clearAllData()             { this._call('clearAllData'); }
+
+  // ── Mock Bridge (browser dev preview only) ───────────────────
   _createMockBridge() {
     const self = this;
-    const mockResponses = [
-      "Hello! I'm VYOM running in mock mode (no Python backend connected). In the full application, I'll be powered by Google Gemini AI!",
-      "This is a demo response. Connect the Python backend to get real AI responses.",
-      "VYOM is ready to assist you with conversations, notes, tasks, reminders, and much more!",
-    ];
-    let respIdx = 0;
-
     return {
       sendTextMessage: (text) => {
+        self._emit('assistantStateChanged', 'processing');
         setTimeout(() => {
-          self._emit('assistantStateChanged', 'processing');
-          setTimeout(() => {
-            const resp = mockResponses[respIdx++ % mockResponses.length];
-            self._emit('assistantResponse', resp);
-            self._emit('assistantStateChanged', 'idle');
-          }, 1200);
-        }, 100);
-      },
-      activateMicrophone: () => {
-        self._emit('assistantStateChanged', 'listening');
-        setTimeout(() => {
-          self._emit('speechRecognized', 'Mock voice input recognized');
+          self._emit('assistantResponse', `Preview mode (no Python backend): received "${text}".`);
           self._emit('assistantStateChanged', 'idle');
-        }, 2000);
+        }, 400);
       },
+      stopGeneration: () => self._emit('assistantStateChanged', 'idle'),
+      confirmAction: () => self._emit('assistantStateChanged', 'idle'),
+      requestLockConfirmation: () => {},
+      activateMicrophone: () => self._emit('assistantStateChanged', 'idle'),
       stopMicrophone: () => self._emit('assistantStateChanged', 'idle'),
-      stopSpeaking: () => {},
+      stopListening: () => self._emit('assistantStateChanged', 'idle'),
+      stopSpeaking: () => self._emit('assistantStateChanged', 'idle'),
       newConversation: () => {},
       clearConversation: () => {},
       loadConversations: () => self._emit('conversationsLoaded', '[]'),
       loadConversation: () => {},
       deleteConversation: () => self._emit('conversationsLoaded', '[]'),
       loadMessages: () => self._emit('messagesLoaded', '[]'),
-      greet: () => {
-        setTimeout(() => {
-          self._emit('assistantResponse', 'Namaste! VYOM is ready. How can I help you?');
-          self._emit('assistantStateChanged', 'speaking');
-          setTimeout(() => self._emit('assistantStateChanged', 'idle'), 2000);
-        }, 500);
-      },
-      createNote: (t,c,cat) => {
-        self._emit('notificationReceived', JSON.stringify({title:'Note Saved',message:`"${t}" saved.`,type:'success'}));
-        self._emit('notesLoaded', JSON.stringify([{id:1,title:t,content:c,category:cat,created_at:new Date().toISOString(),updated_at:new Date().toISOString()}]));
-      },
+      greet: () => {},
+      createNote: () => self._emit('notesLoaded', '[]'),
       loadNotes: () => self._emit('notesLoaded', '[]'),
       updateNote: () => {},
       deleteNote: () => {},
-      createTask: (t) => {
-        self._emit('notificationReceived', JSON.stringify({title:'Task Added',message:`"${t}" added.`,type:'success'}));
-        self._emit('tasksLoaded', JSON.stringify([{id:1,title:t,priority:'medium',is_completed:0,created_at:new Date().toISOString()}]));
-      },
+      createTask: () => self._emit('tasksLoaded', '[]'),
+      updateTask: () => {},
       loadTasks: () => self._emit('tasksLoaded', '[]'),
       completeTask: () => {},
+      toggleTask: () => {},
       deleteTask: () => {},
-      createReminder: (t) => {
-        self._emit('notificationReceived', JSON.stringify({title:'Reminder Set',message:`"${t}" scheduled.`,type:'success'}));
-        self._emit('remindersLoaded', JSON.stringify([]));
-      },
+      createReminder: () => self._emit('remindersLoaded', '[]'),
+      updateReminder: () => {},
       loadReminders: () => self._emit('remindersLoaded', '[]'),
       dismissReminder: () => {},
       deleteReminder: () => {},
       loadSettings: () => self._emit('settingsLoaded', '{}'),
-      updateSettings: () => self._emit('notificationReceived', JSON.stringify({title:'Settings',message:'Saved.',type:'success'})),
-      loadWeather: () => self._emit('weatherLoaded', JSON.stringify({available:false,error:'Mock mode',message:'Connect backend for weather.'})),
+      updateSettings: () => {},
+      loadProviders: () => self._emit('providersLoaded', JSON.stringify({ providers: [], preferred: 'auto', priority: [], active_label: 'Mock Mode' })),
+      saveProviderConfig: () => {},
+      clearProviderSecret: () => {},
+      testProvider: () => {},
+      checkAllProviders: () => {},
+      loadWakeWordStatus: () => self._emit('wakeWordStatusLoaded', JSON.stringify({ enabled: false, listening: false, paused: false, mode: 'ptt', model_installed: false, cpu_percent: 0 })),
+      downloadVoskModel: () => {},
+      loadStartupStatus: () => self._emit('startupStatusLoaded', JSON.stringify({ enabled: false, supported: false })),
+      setStartupEnabled: () => {},
+      setAppPaused: () => {},
+      hideToTray: () => {},
+      minimizeWindow: () => {},
+      showFloatingAssistant: () => {},
+      quitApplication: () => {},
+      loadWeather: () => self._emit('weatherLoaded', JSON.stringify({ available: false, error: 'Preview mode' })),
       loadMicrophoneDevices: () => self._emit('microphoneDevicesLoaded', '[]'),
+      loadVoices: () => self._emit('voicesLoaded', '[]'),
       openApplication: () => {},
       openURL: () => {},
       webSearch: () => {},

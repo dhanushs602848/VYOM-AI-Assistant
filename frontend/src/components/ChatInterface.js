@@ -1,10 +1,10 @@
 /**
- * VYOM – Chat Interface component (streaming markdown + code highlight)
+ * VYOM – Chat Interface component (streaming markdown, code copy, search, Lucide icons)
  */
 import { marked } from 'marked';
 import hljs from 'highlight.js';
+import { icon } from '@/utils/icons.js';
 
-// Configure marked
 marked.setOptions({ breaks: true, gfm: true });
 
 const renderer = new marked.Renderer();
@@ -23,11 +23,12 @@ marked.use({ renderer });
 export class ChatInterface {
   constructor(container, bridge, notifications) {
     this._container = container;
-    this._bridge    = bridge;
-    this._notif     = notifications;
-    this._messages  = [];
-    this._streaming = false;
-    this._streamEl  = null;
+    this._bridge = bridge;
+    this._notif = notifications;
+    this._messages = [];
+    this._streamingBuffer = '';
+    this._streamMsgEl = null;
+    this._searchOpen = false;
     this._render();
     this._bindEvents();
     this._setupBridgeListeners();
@@ -37,31 +38,34 @@ export class ChatInterface {
   _render() {
     this._container.innerHTML = `
       <div class="chat-container">
-        <div class="chat-header" style="
-          display:flex; align-items:center; justify-content:space-between;
-          padding:14px 24px; border-bottom:1px solid var(--border);
-          background:var(--bg-secondary); flex-shrink:0;
-        ">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <div class="status-dot listening" id="chat-status-dot"></div>
+        <div class="chat-header">
+          <div class="flex items-center gap-2">
+            <div class="status-dot online" id="chat-status-dot"></div>
             <span style="font-weight:600;font-size:0.95rem;">VYOM Chat</span>
+            <span id="chat-provider-badge" class="badge badge-cyan" style="margin-left:6px;">Provider Ready</span>
           </div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn btn-ghost" id="chat-search-btn" title="Search" style="padding:6px 12px;font-size:0.8rem;">🔍 Search</button>
-            <button class="btn btn-ghost" id="chat-clear-btn" title="Clear" style="padding:6px 12px;font-size:0.8rem;">🗑 Clear</button>
-            <button class="btn btn-ghost" id="chat-new-btn" title="New conversation" style="padding:6px 12px;font-size:0.8rem;">➕ New</button>
+          <div class="flex items-center gap-2">
+            <button class="btn btn-ghost btn-sm" id="chat-stop-gen-btn" style="display:none;color:var(--warning);">${icon('stop', 14)} Stop</button>
+            <button class="btn btn-ghost btn-sm" id="chat-search-btn" title="Search messages">${icon('search', 14)} Search</button>
+            <button class="btn btn-ghost btn-sm" id="chat-clear-btn" title="Clear conversation">${icon('trash', 14)} Clear</button>
+            <button class="btn btn-ghost btn-sm" id="chat-new-btn" title="New conversation">${icon('plus', 14)} New</button>
           </div>
         </div>
 
+        <div id="chat-search-bar" class="chat-search-bar" style="display:none;">
+          <input type="text" id="chat-search-input" placeholder="Filter messages in this conversation..." />
+          <button class="btn btn-ghost btn-sm" id="chat-search-close">${icon('x', 14)}</button>
+        </div>
+
         <div class="chat-messages" id="chat-messages"></div>
-        <div class="scroll-to-bottom" id="scroll-btn">↓</div>
+        <div class="scroll-to-bottom" id="scroll-btn" aria-label="Scroll to bottom">${icon('arrowDown', 16)}</div>
 
         <div class="chat-input-area">
           <div class="quick-commands" id="quick-cmds">
-            <div class="quick-cmd" data-cmd="What can you do?">What can you do?</div>
+            <div class="quick-cmd" data-cmd="What can you do?">Capabilities</div>
             <div class="quick-cmd" data-cmd="Open Notepad">Open Notepad</div>
-            <div class="quick-cmd" data-cmd="Tell me the time">What time is it?</div>
-            <div class="quick-cmd" data-cmd="Tell me a fun fact">Fun fact</div>
+            <div class="quick-cmd" data-cmd="What is the time?">Current Time</div>
+            <div class="quick-cmd" data-cmd="Calculate sqrt(144) + 25 * 4">Quick Math</div>
             <div class="quick-cmd" data-cmd="Help me brainstorm ideas">Brainstorm</div>
           </div>
           <div class="chat-input-row">
@@ -71,33 +75,34 @@ export class ChatInterface {
               placeholder="Message VYOM... (Enter to send, Shift+Enter for new line)"
               rows="1"
             ></textarea>
-            <button class="btn btn-icon" id="chat-mic-btn" title="Voice input" style="color:var(--accent-cyan)">🎙️</button>
-            <button class="send-btn" id="chat-send-btn" title="Send">➤</button>
+            <button class="btn btn-icon" id="chat-mic-btn" title="Voice input" style="color:var(--accent-cyan)">${icon('mic', 18)}</button>
+            <button class="send-btn" id="chat-send-btn" title="Send">${icon('send', 16)}</button>
           </div>
         </div>
       </div>
     `;
 
     this._msgContainer = this._container.querySelector('#chat-messages');
-    this._input        = this._container.querySelector('#chat-input');
-    this._scrollBtn    = this._container.querySelector('#scroll-btn');
-    this._statusDot    = this._container.querySelector('#chat-status-dot');
+    this._input = this._container.querySelector('#chat-input');
+    this._scrollBtn = this._container.querySelector('#scroll-btn');
+    this._statusDot = this._container.querySelector('#chat-status-dot');
+    this._stopGenBtn = this._container.querySelector('#chat-stop-gen-btn');
+    this._searchBar = this._container.querySelector('#chat-search-bar');
+    this._searchInput = this._container.querySelector('#chat-search-input');
+    this._providerBadge = this._container.querySelector('#chat-provider-badge');
   }
 
   _bindEvents() {
-    // Send
     this._container.querySelector('#chat-send-btn').addEventListener('click', () => this._send());
     this._input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this._send(); }
     });
 
-    // Auto-resize textarea
     this._input.addEventListener('input', () => {
       this._input.style.height = 'auto';
       this._input.style.height = Math.min(this._input.scrollHeight, 160) + 'px';
     });
 
-    // Quick commands
     this._container.querySelectorAll('.quick-cmd').forEach(el => {
       el.addEventListener('click', () => {
         this._input.value = el.dataset.cmd;
@@ -105,12 +110,32 @@ export class ChatInterface {
       });
     });
 
-    // Mic
     this._container.querySelector('#chat-mic-btn').addEventListener('click', () => {
       this._bridge.activateMic();
     });
 
-    // Clear
+    this._stopGenBtn.addEventListener('click', () => {
+      this._bridge.stopGeneration();
+      this._bridge.stopSpeaking();
+    });
+
+    this._container.querySelector('#chat-search-btn').addEventListener('click', () => {
+      this._searchOpen = !this._searchOpen;
+      this._searchBar.style.display = this._searchOpen ? 'flex' : 'none';
+      if (this._searchOpen) this._searchInput.focus();
+      else {
+        this._searchInput.value = '';
+        this._filterMessages('');
+      }
+    });
+    this._container.querySelector('#chat-search-close').addEventListener('click', () => {
+      this._searchOpen = false;
+      this._searchBar.style.display = 'none';
+      this._searchInput.value = '';
+      this._filterMessages('');
+    });
+    this._searchInput.addEventListener('input', () => this._filterMessages(this._searchInput.value));
+
     this._container.querySelector('#chat-clear-btn').addEventListener('click', () => {
       if (confirm('Clear this conversation?')) {
         this._bridge.clearConversation();
@@ -119,7 +144,6 @@ export class ChatInterface {
       }
     });
 
-    // New conversation
     this._container.querySelector('#chat-new-btn').addEventListener('click', () => {
       this._bridge.newConversation();
       this._msgContainer.innerHTML = '';
@@ -127,7 +151,6 @@ export class ChatInterface {
       this._notif.show('New Conversation', 'Started a fresh conversation.', 'info');
     });
 
-    // Scroll-to-bottom
     this._scrollBtn.addEventListener('click', () => this._scrollToBottom());
     this._msgContainer.addEventListener('scroll', () => {
       const { scrollTop, scrollHeight, clientHeight } = this._msgContainer;
@@ -137,25 +160,58 @@ export class ChatInterface {
   }
 
   _setupBridgeListeners() {
+    this._bridge.on('assistantResponseChunk', (chunk) => {
+      this._removeTypingIndicator();
+      this._streamingBuffer += chunk;
+      if (!this._streamMsgEl) {
+        this._streamMsgEl = this._addMessage('assistant', this._streamingBuffer, false, true, true);
+      } else {
+        const contentEl = this._streamMsgEl.querySelector('.message-content');
+        if (contentEl) contentEl.innerHTML = this._renderContent(this._streamingBuffer);
+        this._scrollToBottom();
+      }
+    });
+
     this._bridge.on('assistantResponse', (text) => {
       this._removeTypingIndicator();
-      this._addMessage('assistant', text);
+      if (this._streamMsgEl) {
+        const contentEl = this._streamMsgEl.querySelector('.message-content');
+        if (contentEl) contentEl.innerHTML = this._renderContent(text);
+        if (this._messages.length) {
+          this._messages[this._messages.length - 1].content = text;
+        }
+        this._streamMsgEl = null;
+        this._streamingBuffer = '';
+        this._scrollToBottom();
+      } else {
+        this._addMessage('assistant', text);
+      }
     });
+
     this._bridge.on('assistantStateChanged', (state) => {
       this._updateStatus(state);
-      if (state === 'processing') {
+      this._stopGenBtn.style.display = (state === 'processing' || state === 'speaking') ? 'inline-flex' : 'none';
+      if (state === 'processing' && !this._streamMsgEl) {
         this._showTypingIndicator();
       } else {
         this._removeTypingIndicator();
       }
     });
+
+    this._bridge.on('providerChanged', (label) => {
+      if (this._providerBadge && label) this._providerBadge.textContent = label;
+    });
+
     this._bridge.on('speechRecognized', (text) => {
       this._addMessage('user', text, true);
     });
+
     this._bridge.on('messagesLoaded', (json) => {
       const msgs = JSON.parse(json);
       this._msgContainer.innerHTML = '';
       this._messages = [];
+      this._streamMsgEl = null;
+      this._streamingBuffer = '';
       msgs.forEach(m => this._addMessage(m.role, m.content, false, false));
       this._scrollToBottom();
     });
@@ -169,18 +225,32 @@ export class ChatInterface {
     if (text) this._addMessage('user', text);
   }
 
+  _filterMessages(query) {
+    const q = (query || '').trim().toLowerCase();
+    this._msgContainer.querySelectorAll('.message').forEach(el => {
+      if (!q) {
+        el.style.display = '';
+        return;
+      }
+      const txt = (el.textContent || '').toLowerCase();
+      el.style.display = txt.includes(q) ? '' : 'none';
+    });
+  }
+
   _send() {
     const text = this._input.value.trim();
     if (!text) return;
     this._input.value = '';
     this._input.style.height = 'auto';
+    this._streamingBuffer = '';
+    this._streamMsgEl = null;
     this._addMessage('user', text);
     this._bridge.sendMessage(text);
   }
 
-  _addMessage(role, content, fromVoice = false, scroll = true) {
+  _addMessage(role, content, fromVoice = false, scroll = true, isStreaming = false) {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const avatar = role === 'user' ? '👤' : '🤖';
+    const avatar = role === 'user' ? icon('activity', 16) : icon('bot', 16);
 
     const msgEl = document.createElement('div');
     msgEl.className = `message ${role}`;
@@ -191,16 +261,24 @@ export class ChatInterface {
           <div class="message-content">${this._renderContent(content)}</div>
           ${role === 'assistant' ? `
             <div class="message-actions">
-              <button class="message-action-btn" onclick="navigator.clipboard.writeText(this.closest('.message-bubble').querySelector('.message-content').innerText)">📋 Copy</button>
-              <button class="message-action-btn regen-btn">🔄 Regenerate</button>
+              <button class="message-action-btn copy-btn">${icon('copy', 13)} Copy</button>
+              <button class="message-action-btn regen-btn">${icon('refresh', 13)} Regenerate</button>
             </div>
           ` : ''}
         </div>
-        <div class="message-time">${fromVoice ? '🎙️ ' : ''}${now}</div>
+        <div class="message-time">${fromVoice ? `${icon('mic', 11)} ` : ''}${now}</div>
       </div>
     `;
 
-    // Regenerate handler
+    const copyBtn = msgEl.querySelector('.copy-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        const txt = msgEl.querySelector('.message-content')?.innerText || '';
+        navigator.clipboard?.writeText(txt);
+        this._notif.show('Copied', 'Response copied to clipboard.', 'success', 2000);
+      });
+    }
+
     const regenBtn = msgEl.querySelector('.regen-btn');
     if (regenBtn) {
       regenBtn.addEventListener('click', () => {
@@ -212,13 +290,14 @@ export class ChatInterface {
     this._msgContainer.appendChild(msgEl);
     this._messages.push({ role, content });
     if (scroll) this._scrollToBottom();
+    return msgEl;
   }
 
   _renderContent(text) {
     try {
-      return marked.parse(text);
+      return marked.parse(text || '');
     } catch {
-      return text.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return String(text || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
   }
 
@@ -228,7 +307,7 @@ export class ChatInterface {
     el.className = 'typing-indicator';
     el.id = 'typing-indicator';
     el.innerHTML = `
-      <div class="message-avatar" style="background:linear-gradient(135deg,#00D9FF,#0097b2);color:#080B14;width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;">🤖</div>
+      <div class="message-avatar" style="background:linear-gradient(135deg,#00D9FF,#0097b2);color:#080B14;width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;">${icon('bot', 16)}</div>
       <div class="typing-dots">
         <span class="typing-dot"></span>
         <span class="typing-dot"></span>
@@ -249,8 +328,7 @@ export class ChatInterface {
   }
 
   _updateStatus(state) {
-    const dot = this._statusDot;
-    dot.className = `status-dot ${state === 'idle' ? 'online' : state}`;
+    this._statusDot.className = `status-dot ${state === 'idle' ? 'online' : state}`;
   }
 
   _getLastUserMessage() {
