@@ -12,11 +12,9 @@ class WeatherModule:
 
     @staticmethod
     def get_weather(city: str = None) -> dict:
-        from backend.database.db_manager import db
-        db_key = (db.get_setting('OPENWEATHER_API_KEY') or '').strip()
-        env_key = os.getenv('OPENWEATHER_API_KEY', '').strip()
-        api_key = db_key if (db_key and db_key != 'your_openweathermap_api_key_here') else env_key
-        if not api_key or api_key == 'your_openweathermap_api_key_here':
+        from backend.security.credential_store import CredentialStore
+        api_key, _ = CredentialStore.get_secret('OPENWEATHER_API_KEY', env_var='OPENWEATHER_API_KEY')
+        if not api_key:
             return {
                 'available': False,
                 'error': 'No API key configured',

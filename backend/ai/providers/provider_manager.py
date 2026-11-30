@@ -1,0 +1,285 @@
+"""
+VYOM Centralized AI Provider Manager.
+Coordinates Gemini, Groq, OpenRouter, and Ollama with priority selection,
+backoff cooldowns, privacy/cost guards, and availability diagnostics.
+"""
+import json
+import random
+import threading
+import time
+from typing import Callable, Dict, List, Optional, Tuple
+
+from backend.ai.prompts import SYSTEM_PROMPT
+from backend.ai.providers.base import AIProvider, ProviderError
+from backend.ai.providers.gemini_provider import GeminiProvider
+from backend.ai.providers.groq_provider import GroqProvider
+from backend.ai.providers.openrouter_provider import OpenRouterProvider
+from backend.ai.providers.ollama_provider import OllamaProvider
+from backend.security.credential_store import CredentialStore
+
+
+DEFAULT_PRIORITY = ["gemini", "groq", "openrouter", "ollama"]
+
+
+class ProviderManager:
+    """Single provider coordinator used by VYOMAssistant."""
+
+    def __init__(self):
+        self._providers: Dict[str, AIProvider] = {
+            "gemini": GeminiProvider(),
+            "groq": GroqProvider(),
+            "openrouter": OpenRouterProvider(),
+            "ollama": OllamaProvider(),
+        }
+        self._failures: Dict[str, int] = {}
+        self._cooldown_until: Dict[str, float] = {}
+        self._last_provider: Optional[str] = None
+        self._last_model: Optional[str] = None
+
+    def get_provider(self, provider_id: str) -> Optional[AIProvider]:
+        return self._providers.get(provider_id)
+
+    def get_priority_order(self) -> List[str]:
+        from backend.database.db_manager import db
+
+        raw = db.get_setting("ai_provider_priority")
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    valid = [p for p in parsed if p in self._providers]
+                    for p in DEFAULT_PRIORITY:
+                        if p not in valid:
+                            valid.append(p)
+                    return valid
+            except Exception:
+                pass
+        return list(DEFAULT_PRIORITY)
+
+    def get_preferred_provider(self) -> str:
+        from backend.database.db_manager import db
+
+        pref = (db.get_setting("ai_preferred_provider", "auto") or "auto").strip().lower()
+        if pref == "auto" or pref in self._providers:
+            return pref
+        return "auto"
+
+    def _allow_cloud_fallback_from_local(self) -> bool:
+        from backend.database.db_manager import db
+
+        return db.get_setting("ai_allow_cloud_fallback", "false") == "true"
+
+    def _allow_paid_models(self) -> bool:
+        from backend.database.db_manager import db
+
+        return db.get_setting("ai_allow_paid_models", "false") == "true"
+
+    def _record_success(self, pid: str, model: str):
+        self._failures[pid] = 0
+        self._cooldown_until.pop(pid, None)
+        self._last_provider = pid
+        self._last_model = model
+
+    def _record_failure(self, pid: str, err: ProviderError):
+        count = self._failures.get(pid, 0) + 1
+        self._failures[pid] = count
+        if err.retry_after:
+            delay = min(120.0, max(1.0, err.retry_after))
+        elif err.kind == "auth":
+            delay = 30.0
+        elif err.retryable:
+            base = min(60.0, 2.0 ** min(count, 6))
+            delay = base * random.uniform(0.5, 1.0)  # exponential backoff + full jitter
+        else:
+            delay = 5.0
+        self._cooldown_until[pid] = time.monotonic() + delay
+
+    def clear_cooldowns(self):
+        self._failures.clear()
+        self._cooldown_until.clear()
+
+    def _candidate_order(self) -> List[str]:
+        pref = self.get_preferred_provider()
+        priority = self.get_priority_order()
+
+        if pref == "ollama":
+            if self._allow_cloud_fallback_from_local():
+                return ["ollama"] + [p for p in priority if p != "ollama"]
+            return ["ollama"]
+
+        if pref != "auto" and pref in self._providers:
+            return [pref] + [p for p in priority if p != pref]
+
+        return priority
+
+    def chat(
+        self,
+        message: str,
+        history: Optional[List[Dict]] = None,
+        stream_callback: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[str, str, str, Optional[str]]:
+        """
+        Execute chat through configured providers.
+        Returns (response_text, provider_id, model_id, notice).
+        """
+        candidates = self._candidate_order()
+        now = time.monotonic()
+        errors: List[str] = []
+        primary = candidates[0] if candidates else None
+        allow_paid = self._allow_paid_models()
+
+        for idx, pid in enumerate(candidates):
+            provider = self._providers[pid]
+            if not provider.is_configured():
+                continue
+
+            if pid == "ollama" and not provider.is_running():
+                if self.get_preferred_provider() == "ollama":
+                    errors.append("Ollama local server is not running.")
+                continue
+
+            cooldown = self._cooldown_until.get(pid, 0.0)
+            if cooldown > now and len(candidates) > 1:
+                errors.append(f"{provider.name} cooling down briefly after recent error.")
+                continue
+
+            model = provider.get_model()
+            if pid == "openrouter" and not allow_paid and not OpenRouterProvider.is_model_free(model):
+                # Do not silently route through paid OpenRouter models unless user permitted
+                if idx > 0:
+                    errors.append(f"Skipped {provider.name} paid model '{model}' (paid fallback disabled).")
+                    continue
+
+            try:
+                text = provider.chat(
+                    message=message,
+                    history=history,
+                    system_prompt=SYSTEM_PROMPT,
+                    model=model,
+                    stream_callback=stream_callback,
+                    cancel_event=cancel_event,
+                )
+                self._record_success(pid, model)
+                notice = None
+                if primary and pid != primary:
+                    notice = f"Switched from {self._providers[primary].name} to {provider.name} ({model})."
+                return text, pid, model, notice
+            except ProviderError as pe:
+                self._record_failure(pid, pe)
+                errors.append(f"{provider.name}: {pe}")
+                if cancel_event and cancel_event.is_set():
+                    break
+
+        has_usable_provider = any(
+            (p != "ollama" and self._providers[p].is_configured())
+            or (p == "ollama" and self._providers[p].is_running())
+            for p in candidates
+        )
+        if not has_usable_provider and not errors:
+            return (
+                "**No AI provider is configured yet.**\n\n"
+                "To enable AI conversations:\n"
+                "1. Open **Settings → AI Providers**\n"
+                "2. Configure **Google Gemini**, **Groq**, **OpenRouter**, or start local **Ollama** (`qwen2.5:1.5b`)\n\n"
+                "Local commands (apps, calculator, notes, tasks, reminders, time/date) continue working offline.",
+                "none",
+                "",
+                None,
+            )
+
+        summary = " | ".join(errors[:3]) if errors else "No configured provider could complete the request."
+        return (
+            f"Unable to reach an AI provider right now ({summary}).\n\n"
+            "Local commands, notes, tasks, reminders, and calculator remain available.",
+            "none",
+            "",
+            None,
+        )
+
+    def get_provider_summaries(self) -> List[dict]:
+        """Return safe, masked status metadata for all providers (zero secrets)."""
+        key_map = {
+            "gemini": ("GEMINI_API_KEY", "GEMINI_API_KEY"),
+            "groq": ("GROQ_API_KEY", "GROQ_API_KEY"),
+            "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
+            "ollama": (None, None),
+        }
+        summaries = []
+        pref = self.get_preferred_provider()
+        priority = self.get_priority_order()
+
+        for pid in priority:
+            p = self._providers[pid]
+            db_key, env_var = key_map[pid]
+            if pid == "ollama":
+                running = p.is_running()
+                installed = p.list_installed_model_names() if running else []
+                cred_info = {
+                    "configured": running and len(installed) > 0,
+                    "source": "local" if running else "none",
+                    "masked": p.get_base_url(),
+                }
+                status_text = (
+                    f"Running ({len(installed)} model(s))" if running and installed
+                    else ("Running (0 models installed)" if running else "Not running")
+                )
+            else:
+                cred_info = CredentialStore.get_masked_status(db_key, env_var=env_var)
+                status_text = "Configured" if cred_info["configured"] else "Not configured"
+
+            summaries.append({
+                "id": p.id,
+                "name": p.name,
+                "is_local": p.is_local,
+                "is_preferred": pref == p.id,
+                "priority_index": priority.index(pid),
+                "configured": cred_info["configured"],
+                "source": cred_info["source"],
+                "masked_credential": cred_info["masked"],
+                "active_model": p.get_model(),
+                "models": [m.to_dict() for m in p.list_models()],
+                "free_tier": p.get_free_tier_info(),
+                "docs_url": p.docs_url,
+                "status_text": status_text,
+            })
+        return summaries
+
+    def test_provider(self, provider_id: str) -> dict:
+        p = self._providers.get(provider_id)
+        if not p:
+            return {"ok": False, "status": "unknown", "message": f"Unknown provider: {provider_id}"}
+        res = p.test_connection()
+        res["provider_id"] = provider_id
+        res["models"] = [m.to_dict() for m in p.list_models()]
+        return res
+
+    def check_availability(self) -> List[dict]:
+        """Run connection/availability checks across configured providers."""
+        results = []
+        for pid in self.get_priority_order():
+            p = self._providers[pid]
+            if pid == "ollama" or p.is_configured():
+                results.append(self.test_provider(pid))
+            else:
+                results.append({
+                    "provider_id": pid,
+                    "ok": False,
+                    "status": "unconfigured",
+                    "message": f"{p.name} is not configured.",
+                    "models": [m.to_dict() for m in p.list_models()],
+                })
+        return results
+
+    @property
+    def active_label(self) -> str:
+        if self._last_provider and self._last_provider in self._providers:
+            return f"{self._providers[self._last_provider].name} ({self._last_model})"
+        for pid in self._candidate_order():
+            p = self._providers[pid]
+            if pid == "ollama":
+                if p.is_running() and p.list_installed_model_names():
+                    return f"{p.name} ({p.get_model()})"
+            elif p.is_configured():
+                return f"{p.name} ({p.get_model()})"
+        return "No AI Provider Configured"

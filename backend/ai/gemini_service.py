@@ -37,16 +37,12 @@ class GeminiService:
     @staticmethod
     def _load_config():
         from backend.database.db_manager import db
-        db_key = (db.get_setting('GEMINI_API_KEY') or '').strip()
-        env_key = os.getenv('GEMINI_API_KEY', '').strip()
-        if db_key and db_key != 'your_gemini_api_key_here':
-            api_key = db_key
-        else:
-            api_key = env_key
+        from backend.security.credential_store import CredentialStore
 
+        api_key, _ = CredentialStore.get_secret('GEMINI_API_KEY', env_var='GEMINI_API_KEY')
         db_model = (db.get_setting('GEMINI_MODEL') or '').strip()
-        env_model = os.getenv('GEMINI_MODEL', 'gemini-1.5-flash').strip()
-        model_name = db_model or env_model or 'gemini-1.5-flash'
+        env_model = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash').strip()
+        model_name = db_model or env_model or 'gemini-2.5-flash'
         return api_key, model_name
 
     def _init(self):
