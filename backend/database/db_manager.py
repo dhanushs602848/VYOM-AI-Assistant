@@ -122,10 +122,33 @@ class DatabaseManager:
                     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
 
+                CREATE TABLE IF NOT EXISTS memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL DEFAULT 'fact' CHECK(category IN ('preference','project','fact','context')),
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'user_approved',
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS action_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tool_name TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'executed' CHECK(status IN ('proposed','confirmed','cancelled','executed','failed','blocked')),
+                    outcome TEXT NOT NULL DEFAULT '',
+                    requires_confirmation INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
                 -- Indexes
                 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
                 CREATE INDEX IF NOT EXISTS idx_reminders_time ON reminders(remind_at);
                 CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(is_completed);
+                CREATE INDEX IF NOT EXISTS idx_memories_cat ON memories(category);
+                CREATE INDEX IF NOT EXISTS idx_action_logs_time ON action_logs(created_at DESC);
             """)
 
     # ── Settings ─────────────────────────────────────────────────────────────
@@ -351,8 +374,108 @@ class DatabaseManager:
         with self.get_db() as conn:
             conn.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
 
+    # ── Persistent Memory ────────────────────────────────────────────────────
+
+    def create_memory(
+        self,
+        content: str,
+        category: str = "fact",
+        source: str = "user_approved",
+        is_pinned: bool = False,
+    ) -> int:
+        cat = category if category in ("preference", "project", "fact", "context") else "fact"
+        with self.get_db() as conn:
+            cur = conn.execute(
+                "INSERT INTO memories (category, content, source, is_pinned) VALUES (?, ?, ?, ?)",
+                (cat, content.strip(), source, 1 if is_pinned else 0),
+            )
+            return cur.lastrowid
+
+    def get_memories(self, search: str = "", category: str = "") -> list:
+        with self.get_db() as conn:
+            clauses = []
+            params = []
+            if search:
+                clauses.append("content LIKE ?")
+                params.append(f"%{search}%")
+            if category and category in ("preference", "project", "fact", "context"):
+                clauses.append("category = ?")
+                params.append(category)
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = conn.execute(
+                f"SELECT * FROM memories {where} ORDER BY is_pinned DESC, updated_at DESC, id DESC",
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_memory_by_id(self, memory_id: int):
+        with self.get_db() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_memory(
+        self,
+        memory_id: int,
+        content: str,
+        category: str = "fact",
+        is_pinned: bool = False,
+    ) -> bool:
+        cat = category if category in ("preference", "project", "fact", "context") else "fact"
+        with self.get_db() as conn:
+            cur = conn.execute(
+                "UPDATE memories SET content=?, category=?, is_pinned=?, updated_at=datetime('now') WHERE id=?",
+                (content.strip(), cat, 1 if is_pinned else 0, memory_id),
+            )
+            return cur.rowcount > 0
+
+    def delete_memory(self, memory_id: int) -> bool:
+        with self.get_db() as conn:
+            cur = conn.execute("DELETE FROM memories WHERE id=?", (memory_id,))
+            return cur.rowcount > 0
+
+    def clear_memories(self) -> int:
+        with self.get_db() as conn:
+            cur = conn.execute("DELETE FROM memories")
+            return cur.rowcount
+
+    # ── Agent Action Audit Logs ──────────────────────────────────────────────
+
+    def log_action(
+        self,
+        tool_name: str,
+        summary: str,
+        status: str = "executed",
+        outcome: str = "",
+        params_json: str = "{}",
+        requires_confirmation: bool = False,
+    ) -> int:
+        allowed_status = {"proposed", "confirmed", "cancelled", "executed", "failed", "blocked"}
+        st = status if status in allowed_status else "executed"
+        with self.get_db() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO action_logs (tool_name, summary, params_json, status, outcome, requires_confirmation)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (tool_name, summary[:400], params_json[:2000], st, outcome[:1000], 1 if requires_confirmation else 0),
+            )
+            return cur.lastrowid
+
+    def get_action_logs(self, limit: int = 100) -> list:
+        with self.get_db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM action_logs ORDER BY created_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def clear_action_logs(self) -> int:
+        with self.get_db() as conn:
+            cur = conn.execute("DELETE FROM action_logs")
+            return cur.rowcount
+
     def clear_all_data(self):
-        """Clear all user data (notes, tasks, reminders, conversations)."""
+        """Clear all user data (notes, tasks, reminders, conversations, memories, action logs)."""
         with self.get_db() as conn:
             conn.executescript("""
                 DELETE FROM messages;
@@ -360,6 +483,8 @@ class DatabaseManager:
                 DELETE FROM notes;
                 DELETE FROM tasks;
                 DELETE FROM reminders;
+                DELETE FROM memories;
+                DELETE FROM action_logs;
             """)
 
 

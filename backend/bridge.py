@@ -50,6 +50,11 @@ class VYOMBridge(QObject):
     micTestStateChanged = Signal(str)
     voicesLoaded = Signal(str)
     appPausedChanged = Signal(bool)
+    agentProgress = Signal(str)              # JSON {tool, status}
+    memoriesLoaded = Signal(str)             # JSON list of persistent memories
+    actionLogsLoaded = Signal(str)           # JSON list of agent audit logs
+    attachmentInspected = Signal(str)        # JSON metadata + thumbnail preview
+    folderPicked = Signal(str)               # Selected folder path
 
     # ── Internal Desktop Lifecycle Signals ──────────────────────────────────
     wakeWordTriggered = Signal(str)
@@ -83,9 +88,39 @@ class VYOMBridge(QObject):
             self._assistant.provider_changed.connect(self.providerChanged)
         if hasattr(self._assistant, "confirmation_requested"):
             self._assistant.confirmation_requested.connect(self._on_confirmation_requested)
+        if hasattr(self._assistant, "agent_progress"):
+            self._assistant.agent_progress.connect(self._on_agent_progress)
+        if hasattr(self._assistant, "action_logged"):
+            self._assistant.action_logged.connect(self._on_action_logged)
+        if hasattr(self._assistant, "followup_listen_requested"):
+            self._assistant.followup_listen_requested.connect(self._on_followup_listen_requested)
         self._assistant.error_occurred.connect(self._on_assistant_error)
         self._assistant.notification.connect(self._on_assistant_notification)
         events.reminder_fired.connect(self._on_reminder_fired)
+
+    @Slot(str, str)
+    def _on_agent_progress(self, tool: str, status: str):
+        self.agentProgress.emit(json.dumps({"tool": tool, "status": status}))
+
+    @Slot()
+    def _on_action_logged(self):
+        QMetaObject.invokeMethod(self, "_refresh_agent_views_slot", Qt.ConnectionType.QueuedConnection)
+
+    @Slot()
+    def _refresh_agent_views_slot(self):
+        self.loadActionLogs()
+        self.loadMemories("")
+        self.loadTasks()
+        self.loadNotes("")
+
+    @Slot()
+    def _on_followup_listen_requested(self):
+        QMetaObject.invokeMethod(self, "_start_followup_listen_slot", Qt.ConnectionType.QueuedConnection)
+
+    @Slot()
+    def _start_followup_listen_slot(self):
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(260, self.activateMicrophone)
 
     def _init_wake_word(self):
         try:
@@ -201,6 +236,11 @@ class VYOMBridge(QObject):
         if self._listening or getattr(self._assistant, "is_paused", False):
             return
         try:
+            # Barge-in speech interruption: stop TTS playback immediately before listening
+            if getattr(self._assistant, "state", "") == "speaking":
+                self._assistant.stop_speaking()
+                if self._wake_word_manager:
+                    self._wake_word_manager.set_speaker_active(False)
             from backend.database.db_manager import db
             if db.get_setting("mic_muted", "false") == "true":
                 self._emit_notification("Microphone Muted", "Unmute microphone to start voice capture.", "warning")
@@ -262,7 +302,7 @@ class VYOMBridge(QObject):
                 self.assistantStateChanged.emit("idle")
             elif text:
                 self.speechRecognized.emit(text)
-                self._assistant.process_text_input(text)
+                self._assistant.process_text_input(text, from_voice=True)
             else:
                 self.assistantStateChanged.emit("idle")
                 self._emit_notification("Voice", "Could not understand. Please try again.", "info")
@@ -841,6 +881,125 @@ class VYOMBridge(QObject):
             self._emit_notification("Screenshot", f"Saved: {path}", "success")
         threading.Thread(target=snap, daemon=True).start()
 
+    # ── Persistent Memory Controls ───────────────────────────────────────────
+
+    @Slot(str)
+    def loadMemories(self, search: str = ""):
+        from backend.memory.memory_manager import memory_manager
+        q = self._validate_string(search, 200)
+        self.memoriesLoaded.emit(json.dumps(memory_manager.list_memories(search=q)))
+
+    @Slot(str, str)
+    def saveMemory(self, category: str, content: str):
+        from backend.memory.memory_manager import memory_manager
+        cat = self._validate_string(category, 24) or "fact"
+        text = self._validate_string(content, 500)
+        ok, msg, _ = memory_manager.save_memory(text, category=cat, source="ui_manual")
+        self.loadMemories("")
+        self._emit_notification("Memory", msg, "success" if ok else "warning")
+
+    @Slot(int, str, str, bool)
+    def updateMemory(self, memory_id: int, category: str, content: str, is_pinned: bool):
+        from backend.memory.memory_manager import memory_manager
+        ok, msg, _ = memory_manager.update_memory(
+            int(memory_id),
+            self._validate_string(content, 500),
+            category=self._validate_string(category, 24) or "fact",
+            is_pinned=bool(is_pinned),
+        )
+        self.loadMemories("")
+        self._emit_notification("Memory", msg, "success" if ok else "warning")
+
+    @Slot(int)
+    def deleteMemory(self, memory_id: int):
+        from backend.memory.memory_manager import memory_manager
+        ok, msg = memory_manager.delete_memory(int(memory_id))
+        self.loadMemories("")
+        self._emit_notification("Memory", msg, "info" if ok else "warning")
+
+    @Slot()
+    def clearMemories(self):
+        from backend.memory.memory_manager import memory_manager
+        ok, cnt = memory_manager.clear_all_memories()
+        self.loadMemories("")
+        self._emit_notification(
+            "Memory Cleared",
+            f"Deleted and verified removal of {cnt} saved memory item(s)." if ok else "Some memories could not be removed.",
+            "info",
+        )
+
+    # ── Agent Action Audit Logs & Safe Folder Organizer ──────────────────────
+
+    @Slot()
+    def loadActionLogs(self):
+        from backend.database.db_manager import db
+        self.actionLogsLoaded.emit(json.dumps(db.get_action_logs(limit=100)))
+
+    @Slot()
+    def clearActionLogs(self):
+        from backend.database.db_manager import db
+        db.clear_action_logs()
+        self.loadActionLogs()
+        self._emit_notification("Action Log", "Agent execution log cleared.", "info")
+
+    @Slot()
+    def pickFolderForOrganize(self):
+        from PySide6.QtWidgets import QApplication, QFileDialog
+        parent = QApplication.activeWindow()
+        folder = QFileDialog.getExistingDirectory(parent, "Select User Folder to Organize Safely")
+        if folder:
+            self.folderPicked.emit(folder)
+            self._assistant.process_text_input(f"organize folder {folder}")
+
+    # ── Multimodal Attachments (Images & Documents) ──────────────────────────
+
+    @Slot()
+    def pickAttachment(self):
+        from PySide6.QtWidgets import QApplication, QFileDialog
+        parent = QApplication.activeWindow()
+        flt = (
+            "Supported Files (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.pdf *.docx *.txt *.md *.csv *.json *.log *.py *.js);;"
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;"
+            "Documents (*.pdf *.docx *.txt *.md *.csv *.json *.log)"
+        )
+        file_path, _ = QFileDialog.getOpenFileName(parent, "Attach Image or Document to VYOM", "", flt)
+        if file_path:
+            self.inspectAttachment(file_path)
+
+    @Slot(str)
+    def inspectAttachment(self, file_path: str):
+        from backend.multimodal.processor import multimodal_processor
+        res = multimodal_processor.inspect_file(file_path)
+        if not res.get("ok"):
+            self._emit_notification("Attachment Error", res.get("error", "Unsupported file."), "warning")
+            self.attachmentInspected.emit(json.dumps(res))
+            return
+        pm = self._assistant.get_provider_manager() if hasattr(self._assistant, "get_provider_manager") else None
+        transfer = pm.describe_transfer_target(has_images=(res["kind"] == "image")) if pm else {"configured": False, "is_local": True}
+        safe_meta = {
+            "ok": True,
+            "kind": res["kind"],
+            "name": res["name"],
+            "path": res["path"],
+            "ext": res["ext"],
+            "summary": res["summary"],
+            "warning": res.get("warning", ""),
+            "preview_data_url": res.get("preview_data_url", ""),
+            "transfer_target": transfer,
+        }
+        self.attachmentInspected.emit(json.dumps(safe_meta))
+
+    @Slot(str, str, bool)
+    def sendMultimodalMessage(self, text: str, attachments_json: str, cloud_confirmed: bool = False):
+        text = self._validate_string(text, 4000)
+        try:
+            attachments = json.loads(attachments_json) if attachments_json else []
+            if not isinstance(attachments, list):
+                attachments = []
+        except Exception:
+            attachments = []
+        self._assistant.process_multimodal_input(text, attachments, bool(cloud_confirmed))
+
     @Slot()
     def clearAllData(self):
         from backend.database.db_manager import db
@@ -849,7 +1008,9 @@ class VYOMBridge(QObject):
         self.loadTasks()
         self.loadReminders()
         self.loadConversations()
-        self._emit_notification("Data Cleared", "All local conversations, notes, tasks, and reminders cleared.", "info")
+        self.loadMemories("")
+        self.loadActionLogs()
+        self._emit_notification("Data Cleared", "All local conversations, notes, tasks, reminders, and memories cleared.", "info")
 
     @Slot()
     def greet(self):

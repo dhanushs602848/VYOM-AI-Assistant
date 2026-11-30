@@ -42,6 +42,8 @@ class BridgeService {
       'microphoneDevicesLoaded', 'microphoneStatusLoaded',
       'micTestLevelChanged', 'micTestStateChanged',
       'voicesLoaded', 'appPausedChanged',
+      'agentProgress', 'memoriesLoaded', 'actionLogsLoaded',
+      'attachmentInspected', 'folderPicked',
     ];
     signals.forEach(sig => {
       if (this._bridge[sig]) {
@@ -153,6 +155,21 @@ class BridgeService {
   takeScreenshot()           { this._call('takeScreenshot'); }
   clearAllData()             { this._call('clearAllData'); }
 
+  // ── Memory, Agent Action Logs & Multimodal ───────────────────
+  loadMemories(search = '')                    { this._call('loadMemories', search); }
+  saveMemory(category, content)                { this._call('saveMemory', category, content); }
+  updateMemory(id, category, content, pinned)  { this._call('updateMemory', id, category, content, Boolean(pinned)); }
+  deleteMemory(id)                             { this._call('deleteMemory', id); }
+  clearMemories()                              { this._call('clearMemories'); }
+  loadActionLogs()                             { this._call('loadActionLogs'); }
+  clearActionLogs()                            { this._call('clearActionLogs'); }
+  pickFolderForOrganize()                      { this._call('pickFolderForOrganize'); }
+  pickAttachment()                             { this._call('pickAttachment'); }
+  inspectAttachment(path)                      { this._call('inspectAttachment', path); }
+  sendMultimodalMessage(text, atts, confirmed = false) {
+    this._call('sendMultimodalMessage', text, JSON.stringify(atts || []), Boolean(confirmed));
+  }
+
   // ── Mock Bridge (browser dev preview only) ───────────────────
   _createMockBridge() {
     const self = this;
@@ -222,6 +239,17 @@ class BridgeService {
       webSearch: () => {},
       takeScreenshot: () => {},
       clearAllData: () => {},
+      loadMemories: () => self._emit('memoriesLoaded', '[]'),
+      saveMemory: () => self._emit('memoriesLoaded', '[]'),
+      updateMemory: () => self._emit('memoriesLoaded', '[]'),
+      deleteMemory: () => self._emit('memoriesLoaded', '[]'),
+      clearMemories: () => self._emit('memoriesLoaded', '[]'),
+      loadActionLogs: () => self._emit('actionLogsLoaded', '[]'),
+      clearActionLogs: () => self._emit('actionLogsLoaded', '[]'),
+      pickFolderForOrganize: () => {},
+      pickAttachment: () => {},
+      inspectAttachment: () => {},
+      sendMultimodalMessage: (text) => self._emit('assistantResponse', `Preview mode: "${text}"`),
     };
   }
 }

@@ -69,6 +69,14 @@ class OllamaProvider(AIProvider):
         except requests.exceptions.RequestException:
             return False
 
+    @staticmethod
+    def supports_vision_model(model_name: str) -> bool:
+        low = (model_name or "").lower()
+        return any(k in low for k in ("llava", "bakllava", "moondream", "minicpm-v", "vision", "gemma3", "qwen2.5vl", "qwen3-vl"))
+
+    def supports_vision(self, model: Optional[str] = None) -> bool:
+        return self.supports_vision_model(model or self.get_model())
+
     def chat(
         self,
         message: str,
@@ -77,6 +85,7 @@ class OllamaProvider(AIProvider):
         model: Optional[str] = None,
         stream_callback: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        attachments: Optional[List[Dict]] = None,
     ) -> str:
         base = self.get_base_url()
         if not self.is_running():
@@ -106,12 +115,23 @@ class OllamaProvider(AIProvider):
                 retryable=False,
             )
 
-        msgs: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        images = [a for a in (attachments or []) if a.get("kind") == "image" and a.get("base64")]
+        if images and not self.supports_vision_model(target_model):
+            raise ProviderError(
+                f"Local Ollama model '{target_model}' is text-only and does not support image analysis.",
+                kind="model",
+                retryable=False,
+            )
+
+        msgs: List[Dict] = [{"role": "system", "content": system_prompt}]
         if history:
             for item in history[-10:]:
                 role = "user" if item.get("role") == "user" else "assistant"
                 msgs.append({"role": role, "content": item.get("content", "")})
-        msgs.append({"role": "user", "content": message})
+        user_msg: Dict = {"role": "user", "content": message}
+        if images:
+            user_msg["images"] = [img["base64"] for img in images]
+        msgs.append(user_msg)
 
         payload = {
             "model": target_model,

@@ -1,6 +1,7 @@
 """
 VYOM Google Gemini Provider (official google-genai SDK).
 """
+import base64
 import threading
 import warnings
 from typing import Callable, Dict, List, Optional
@@ -76,6 +77,10 @@ class GeminiProvider(AIProvider):
         contents.append(f"user: {message}")
         return contents
 
+    def supports_vision(self, model: Optional[str] = None) -> bool:
+        target = (model or self.get_model()).lower()
+        return bool(GENAI_MODERN and "gemini" in target)
+
     def chat(
         self,
         message: str,
@@ -84,6 +89,7 @@ class GeminiProvider(AIProvider):
         model: Optional[str] = None,
         stream_callback: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        attachments: Optional[List[Dict]] = None,
     ) -> str:
         api_key = self._get_api_key()
         if not api_key:
@@ -93,6 +99,10 @@ class GeminiProvider(AIProvider):
 
         target_model = model or self.get_model()
         prompt_text = "\n".join(self._build_contents(message, history))
+        images = [a for a in (attachments or []) if a.get("kind") == "image" and a.get("base64")]
+
+        if images and not GENAI_MODERN:
+            raise ProviderError("Image understanding requires the modern google-genai SDK.", kind="model")
 
         try:
             if GENAI_MODERN:
@@ -102,11 +112,26 @@ class GeminiProvider(AIProvider):
                     temperature=0.75,
                     max_output_tokens=2048,
                 )
+                if images:
+                    parts_payload = []
+                    for img in images:
+                        raw_bytes = base64.b64decode(img["base64"])
+                        parts_payload.append(
+                            types.Part.from_bytes(
+                                data=raw_bytes,
+                                mime_type=img.get("mime_type", "image/jpeg"),
+                            )
+                        )
+                    parts_payload.append(prompt_text)
+                    contents_payload = parts_payload
+                else:
+                    contents_payload = prompt_text
+
                 if stream_callback:
                     parts: List[str] = []
                     for chunk in client.models.generate_content_stream(
                         model=target_model,
-                        contents=prompt_text,
+                        contents=contents_payload,
                         config=cfg,
                     ):
                         if cancel_event and cancel_event.is_set():
@@ -118,7 +143,7 @@ class GeminiProvider(AIProvider):
                     return "".join(parts) or "I received an empty response."
                 resp = client.models.generate_content(
                     model=target_model,
-                    contents=prompt_text,
+                    contents=contents_payload,
                     config=cfg,
                 )
                 return getattr(resp, "text", None) or "I received an empty response."

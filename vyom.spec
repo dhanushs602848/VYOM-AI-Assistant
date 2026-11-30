@@ -21,6 +21,7 @@ hiddenimports = [
     "sounddevice",
     "speech_recognition",
     "PySide6.QtSvg",
+    "PySide6.QtPdf",
     "PySide6.QtNetwork",
     "PySide6.QtWebChannel",
     "PySide6.QtWebEngineWidgets",

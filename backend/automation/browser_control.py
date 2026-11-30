@@ -10,7 +10,7 @@ ALLOWED_DOMAINS = [
     'google.com', 'youtube.com', 'gmail.com', 'wikipedia.org',
     'github.com', 'stackoverflow.com', 'python.org', 'mozilla.org',
     'microsoft.com', 'apple.com', 'amazon.in', 'amazon.com',
-    'linkedin.com', 'twitter.com', 'x.com', 'reddit.com',
+    'linkedin.com', 'twitter.com', 'reddit.com',
     'medium.com', 'dev.to', 'kaggle.com', 'colab.research.google.com',
 ]
 

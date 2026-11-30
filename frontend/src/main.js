@@ -19,9 +19,9 @@ const app = document.getElementById('app');
 const BRAND_LOGO_URL = './assets/branding/vyom-logo.png';
 
 const NAV_ITEMS = [
-  { id: 'home',      icon: 'bot',      label: 'Assistant' },
-  { id: 'my-spaces', icon: 'notes',    label: 'My Spaces' },
-  { id: 'activity',  icon: 'activity', label: 'Activity' },
+  { id: 'home', icon: 'bot', label: 'Assistant' },
+  { id: 'my-spaces', icon: 'notes', label: 'My Spaces' },
+  { id: 'activity', icon: 'activity', label: 'Activity' },
 ];
 
 let scene = null;
@@ -226,6 +226,7 @@ function renderHomePage() {
 
         <div class="voice-controls">
           <div class="composer-bar">
+            <button class="btn btn-icon" id="home-attach-btn" onclick="openAttachmentPickerFromHome()" title="Attach image or document" aria-label="Attach image or document" style="color:var(--text-secondary);width:36px;height:36px;">${icon('paperclip', 17)}</button>
             <input type="text" id="home-input" placeholder="Ask VYOM anything or give a Windows command..." />
             <button class="btn btn-ghost btn-sm" id="home-stop-speak-btn" style="display:none;padding:4px 9px;" title="Stop speaking">${icon('volumeMute', 14)} Stop</button>
             <button class="mic-btn" id="mic-btn" title="Push to talk" aria-label="Push to talk">${icon('mic', 18)}</button>
@@ -265,6 +266,7 @@ function renderMySpacesPage() {
           <button class="btn btn-primary btn-sm" onclick="showNoteModal()">${icon('plus', 14)} New Note</button>
           <button class="btn btn-violet btn-sm" onclick="showTaskModal()">${icon('plus', 14)} Add Task</button>
           <button class="btn btn-ghost btn-sm" onclick="showReminderModal()">${icon('alarm', 14)} Reminder</button>
+          <button class="btn btn-ghost btn-sm" onclick="showMemoryModal()">${icon('memory', 14)} Save Memory</button>
         </div>
       </div>
 
@@ -272,6 +274,7 @@ function renderMySpacesPage() {
         <button class="subtab-btn active" data-space-tab="notes" onclick="openMySpaces('notes')">${icon('notes', 14)} Notes</button>
         <button class="subtab-btn" data-space-tab="tasks" onclick="openMySpaces('tasks')">${icon('tasks', 14)} Tasks</button>
         <button class="subtab-btn" data-space-tab="reminders" onclick="openMySpaces('reminders')">${icon('alarm', 14)} Reminders</button>
+        <button class="subtab-btn" data-space-tab="memory" onclick="openMySpaces('memory')">${icon('memory', 14)} Memory</button>
       </div>
 
       <div class="space-pane active" id="space-pane-notes">
@@ -321,6 +324,22 @@ function renderMySpacesPage() {
           <div class="empty-state"><div class="empty-icon">${icon('alarm', 36)}</div><h3>No reminders set</h3><p>Create a reminder to get desktop alerts.</p></div>
         </div>
       </div>
+
+      <div class="space-pane" id="space-pane-memory">
+        <div class="filter-bar" style="justify-content:space-between;">
+          <div class="flex gap-2 items-center" style="flex-wrap:wrap;">
+            <input type="text" id="memory-search" placeholder="Search saved memories..." style="width:240px;" oninput="bridge.loadMemories(this.value)" />
+            <span class="badge badge-cyan">${icon('shield', 12)} Credentials blocked automatically</span>
+          </div>
+          <div class="flex gap-2">
+            <button class="btn btn-primary btn-sm" onclick="showMemoryModal()">${icon('plus', 14)} Add Memory</button>
+            <button class="btn btn-danger btn-sm" onclick="confirmClearMemories()">${icon('trash', 14)} Clear All</button>
+          </div>
+        </div>
+        <div id="memory-list" style="display:flex;flex-direction:column;gap:10px;overflow-y:auto;flex:1;">
+          <div class="empty-state"><div class="empty-icon">${icon('memory', 36)}</div><h3>No saved personal memories</h3><p>Say "Remember that..." or add preferences manually. Temporary chat history stays separate.</p></div>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -336,6 +355,7 @@ function renderActivityPage() {
     { ic: 'notes', name: 'Notepad', desc: 'Launch Notepad', action: "bridge.openApplication('notepad')" },
     { ic: 'calculator', name: 'Windows Calc', desc: 'Launch Calc App', action: "bridge.openApplication('calculator')" },
     { ic: 'folder', name: 'File Explorer', desc: 'Open Explorer', action: "bridge.openApplication('file_explorer')" },
+    { ic: 'folder', name: 'Organize Folder', desc: 'Dry-run + Confirm', action: "bridge.pickFolderForOrganize()" },
     { ic: 'camera', name: 'Camera', desc: 'Launch Camera', action: "bridge.openApplication('camera')" },
     { ic: 'camera', name: 'Screenshot', desc: 'Capture on request', action: "bridge.takeScreenshot()" },
     { ic: 'volume', name: 'System Volume', desc: 'Adjust audio level', action: "showVolumeTool()" },
@@ -346,12 +366,13 @@ function renderActivityPage() {
     <div class="page" id="page-activity">
       <div class="page-header" style="margin-bottom:14px;">
         <h2>Activity &amp; Tools</h2>
-        <button class="btn btn-ghost btn-sm" onclick="bridge.loadConversations()">${icon('refresh', 14)} Refresh History</button>
+        <button class="btn btn-ghost btn-sm" onclick="bridge.loadConversations();bridge.loadActionLogs();">${icon('refresh', 14)} Refresh</button>
       </div>
 
       <div class="subtabs">
         <button class="subtab-btn active" data-activity-tab="history" onclick="openActivity('history')">${icon('history', 14)} Conversation History</button>
         <button class="subtab-btn" data-activity-tab="tools" onclick="openActivity('tools')">${icon('tools', 14)} Desktop Tools</button>
+        <button class="subtab-btn" data-activity-tab="logs" onclick="openActivity('logs')">${icon('activity', 14)} Action Log</button>
       </div>
 
       <div class="space-pane active" id="activity-pane-history">
@@ -374,6 +395,16 @@ function renderActivityPage() {
           `).join('')}
         </div>
         <div id="tool-output" style="margin-top:20px;"></div>
+      </div>
+
+      <div class="space-pane" id="activity-pane-logs">
+        <div class="filter-bar" style="justify-content:space-between;">
+          <span style="font-size:0.82rem;color:var(--text-secondary);">Verified audit log of desktop tools, confirmations, and blocked commands.</span>
+          <button class="btn btn-ghost btn-sm" onclick="bridge.clearActionLogs()">${icon('trash', 14)} Clear Log</button>
+        </div>
+        <div id="action-logs-list" style="display:flex;flex-direction:column;gap:8px;overflow-y:auto;flex:1;">
+          <div class="empty-state"><div class="empty-icon">${icon('activity', 36)}</div><h3>No agent actions recorded yet</h3><p>Desktop tool executions and confirmations appear here.</p></div>
+        </div>
       </div>
     </div>
   `;
@@ -491,6 +522,10 @@ function renderSettingsPage() {
               <div class="setting-row">
                 <div class="setting-info"><h4>Allow Cloud Wake-Word Fallback (Consent Required)</h4><p>Only if offline Vosk model is not installed. Sends short audio chunks to Google Speech Recognition.</p></div>
                 <div class="setting-control"><div class="toggle" id="toggle-wake-consent" onclick="toggleSetting(this,'wake_word_cloud_consent')"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Continuous Voice Conversation (Follow-Up Mode)</h4><p>Automatically listens for natural follow-up questions after VYOM finishes speaking (say "stop conversation" anytime).</p></div>
+                <div class="setting-control"><div class="toggle" id="toggle-continuous-voice" onclick="toggleSetting(this,'continuous_voice_mode')"></div></div>
               </div>
               <div class="setting-row">
                 <div class="setting-info"><h4>Global Push-to-Talk Hotkey</h4><p>Works across Windows even while dashboard is closed to tray.</p></div>
@@ -623,14 +658,22 @@ function renderSettingsPage() {
           <!-- 6. Privacy & Security -->
           <div class="settings-pane" id="pane-privacy">
             <div class="settings-section">
-              <h3>Credential Protection &amp; Microphone Privacy</h3>
+              <h3>Credential Protection &amp; Privacy Guard</h3>
               <div class="card" style="margin-bottom:14px;">
                 <p style="font-size:0.85rem;color:var(--text-secondary);line-height:1.6;">
-                  All API keys (Gemini, Groq, OpenRouter, OpenWeather) are encrypted at rest via <strong>Windows DPAPI</strong> and never echoed back to the frontend. Offline Vosk wake-word detection sends zero microphone audio over the network.
+                  All API keys (Gemini, Groq, OpenRouter, OpenWeather) are encrypted at rest via <strong>Windows DPAPI</strong> and never echoed back to the frontend. Offline Vosk wake-word detection sends zero microphone audio over the network, and personal memory refuses passwords/API keys automatically.
                 </p>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><h4>Clear Local Assistant Data</h4><p>Permanently remove local conversations, notes, tasks, and reminders from SQLite</p></div>
+                <div class="setting-info"><h4>Confirm Before External Cloud File Upload</h4><p>Prompt before uploading attached images or extracted document text to external cloud AI providers (on by default).</p></div>
+                <div class="setting-control"><div class="toggle on" id="toggle-upload-confirm" onclick="toggleSetting(this,'confirm_cloud_file_upload')"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Clear Saved Personal Memory</h4><p>Delete user-approved personal facts &amp; preferences stored in SQLite</p></div>
+                <button class="btn btn-ghost btn-sm" onclick="confirmClearMemories()">${icon('memory', 14)} Clear Saved Memory</button>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Clear Local Assistant Data</h4><p>Permanently remove local conversations, notes, tasks, reminders, and memories from SQLite</p></div>
                 <button class="btn btn-danger btn-sm" onclick="confirmClearData()">${icon('trash', 14)} Clear All Local Data</button>
               </div>
             </div>
@@ -711,6 +754,8 @@ function init() {
     bridge.loadNotes('');
     bridge.loadReminders();
     bridge.loadConversations();
+    bridge.loadMemories('');
+    bridge.loadActionLogs();
     bridge.loadSettings();
     bridge.loadProviders();
     bridge.loadWakeWordStatus();
@@ -721,6 +766,11 @@ function init() {
     bridge.loadWeather('');
   }, 350);
 }
+
+function openAttachmentPickerFromHome() {
+  bridge.pickAttachment();
+}
+window.openAttachmentPickerFromHome = openAttachmentPickerFromHome;
 
 function setupOrb() {
   if (!VyomScene.isWebGLAvailable()) {
@@ -819,11 +869,9 @@ function runDailyBriefing() {
     ? `${weatherCache.city}: ${weatherCache.temp} C (${weatherCache.description})`
     : 'Weather unavailable (configure OpenWeather API key for forecast)';
 
-  const summary = `Give me a crisp daily briefing from my current real data: Pending tasks (${pending.length}): ${
-    pending.slice(0, 4).map(t => t.title).join('; ') || 'none'
-  }. Active reminders (${activeRem.length}): ${
-    activeRem.slice(0, 3).map(r => r.title).join('; ') || 'none'
-  }. Weather: ${wText}.`;
+  const summary = `Give me a crisp daily briefing from my current real data: Pending tasks (${pending.length}): ${pending.slice(0, 4).map(t => t.title).join('; ') || 'none'
+    }. Active reminders (${activeRem.length}): ${activeRem.slice(0, 3).map(r => r.title).join('; ') || 'none'
+    }. Weather: ${wText}.`;
 
   chatInterface?.addExternalUserMessage('Daily Briefing');
   bridge.sendMessage(summary);
@@ -852,14 +900,14 @@ function setupBridgeListeners() {
     try {
       const { id, title, message } = JSON.parse(jsonStr);
       showConfirmModal(title || 'Confirm Action', message, () => bridge.confirmAction(id, true), () => bridge.confirmAction(id, false));
-    } catch {}
+    } catch { }
   });
 
   bridge.on('notificationReceived', (jsonStr) => {
     try {
       const { title, message, type } = JSON.parse(jsonStr);
       notifications.show(title, message, type);
-    } catch {}
+    } catch { }
   });
 
   bridge.on('notesLoaded', (jsonStr) => {
@@ -894,6 +942,23 @@ function setupBridgeListeners() {
     conversationsCache = JSON.parse(jsonStr);
     renderHistory(conversationsCache);
     renderSidebarRecent(conversationsCache);
+  });
+
+  bridge.on('memoriesLoaded', (jsonStr) => {
+    try { renderMemories(JSON.parse(jsonStr)); } catch { }
+  });
+
+  bridge.on('actionLogsLoaded', (jsonStr) => {
+    try { renderActionLogs(JSON.parse(jsonStr)); } catch { }
+  });
+
+  bridge.on('attachmentInspected', (jsonStr) => {
+    try {
+      const att = JSON.parse(jsonStr);
+      if (att.ok && appState.get('activePage') !== 'assistant') {
+        navigateTo('assistant');
+      }
+    } catch { }
   });
 
   bridge.on('settingsLoaded', (jsonStr) => applySettings(JSON.parse(jsonStr)));
@@ -1226,8 +1291,12 @@ function navigateTo(pageId) {
     bridge.loadNotes('');
     bridge.loadTasks();
     bridge.loadReminders();
+    bridge.loadMemories('');
   }
-  if (pageId === 'activity') bridge.loadConversations();
+  if (pageId === 'activity') {
+    bridge.loadConversations();
+    bridge.loadActionLogs();
+  }
   if (pageId === 'settings') refreshSettingsAll();
 }
 window.navigateTo = navigateTo;
@@ -1508,12 +1577,13 @@ function renderProviders(payload) {
       .join('');
 
     const badgeClass = p.configured ? 'badge-green' : 'badge-amber';
+    const visionTag = p.supports_vision ? 'Vision + Text' : 'Text Only';
     return `
       <div class="provider-card ${p.is_preferred ? 'preferred' : ''}">
         <div class="flex justify-between items-center">
           <div>
             <div style="font-weight:700;font-size:1rem;">${esc(p.name)}</div>
-            <div style="font-size:0.75rem;color:var(--text-muted);">${p.is_local ? 'Local Offline Endpoint' : 'Cloud API'} • Source: ${esc(p.source)}</div>
+            <div style="font-size:0.75rem;color:var(--text-muted);">${p.is_local ? 'Local Offline Endpoint' : 'Cloud API'} • ${visionTag} • Source: ${esc(p.source)}</div>
           </div>
           <span class="badge ${badgeClass}">${esc(p.status_text)}</span>
         </div>
@@ -1646,6 +1716,8 @@ function applySettings(settings) {
   if (settings.greet_on_start !== undefined) setToggleState('toggle-greeting', settings.greet_on_start !== 'false');
   if (settings.wake_word_enabled !== undefined) setToggleState('toggle-wakeword', settings.wake_word_enabled === 'true');
   if (settings.wake_word_cloud_consent !== undefined) setToggleState('toggle-wake-consent', settings.wake_word_cloud_consent === 'true');
+  if (settings.continuous_voice_mode !== undefined) setToggleState('toggle-continuous-voice', settings.continuous_voice_mode === 'true');
+  if (settings.confirm_cloud_file_upload !== undefined) setToggleState('toggle-upload-confirm', settings.confirm_cloud_file_upload !== 'false');
   if (settings.ai_allow_cloud_fallback !== undefined) setToggleState('toggle-cloud-fallback', settings.ai_allow_cloud_fallback === 'true');
   if (settings.ai_allow_paid_models !== undefined) setToggleState('toggle-paid-fallback', settings.ai_allow_paid_models === 'true');
   if (settings.mic_noise_suppression !== undefined) setToggleState('toggle-mic-ns', settings.mic_noise_suppression !== 'false');
@@ -1772,6 +1844,108 @@ function saveWeatherKey() {
   setTimeout(() => { bridge.loadSettings(); bridge.loadWeather(''); }, 300);
 }
 window.saveWeatherKey = saveWeatherKey;
+
+let memoriesCache = [];
+
+function renderMemories(memories) {
+  memoriesCache = memories || [];
+  const box = document.getElementById('memory-list');
+  if (!box) return;
+  if (!memoriesCache.length) {
+    box.innerHTML = `<div class="empty-state"><div class="empty-icon">${icon('memory', 36)}</div><h3>No saved personal memories</h3><p>Tell VYOM "Remember that..." or click Add Memory. Temporary conversation history remains separate.</p></div>`;
+    return;
+  }
+  box.innerHTML = memoriesCache.map(m => `
+    <div class="memory-card ${m.is_pinned ? 'pinned' : ''}">
+      <div style="flex:1;min-width:0;">
+        <div class="flex items-center gap-2" style="margin-bottom:4px;flex-wrap:wrap;">
+          <span class="badge badge-violet">${esc(m.category)}</span>
+          ${m.is_pinned ? `<span class="badge badge-cyan">Pinned</span>` : ''}
+          <span style="font-size:0.72rem;color:var(--text-muted);">${esc(m.source)} • ${formatTime(m.updated_at)}</span>
+        </div>
+        <div style="font-size:0.88rem;color:var(--text-primary);line-height:1.45;">${esc(m.content)}</div>
+      </div>
+      <div class="flex gap-1" style="flex-shrink:0;">
+        <button class="btn btn-ghost btn-sm" onclick="togglePinMemory(${m.id})" title="${m.is_pinned ? 'Unpin' : 'Pin'}" style="padding:4px 8px;">${m.is_pinned ? 'Unpin' : 'Pin'}</button>
+        <button class="btn btn-ghost btn-sm" onclick="editMemoryById(${m.id})" aria-label="Edit memory" style="padding:4px 8px;">${icon('edit', 13)}</button>
+        <button class="btn btn-danger btn-sm" onclick="bridge.deleteMemory(${m.id})" aria-label="Delete memory" style="padding:4px 8px;">${icon('trash', 13)}</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function showMemoryModal(existing = null) {
+  const isEdit = Boolean(existing);
+  const cat = existing?.category || 'preference';
+  const body = `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div>
+        <label style="font-size:0.8rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Category</label>
+        <select id="modal-mem-cat">
+          <option value="preference" ${cat === 'preference' ? 'selected' : ''}>Preference</option>
+          <option value="project" ${cat === 'project' ? 'selected' : ''}>Project</option>
+          <option value="fact" ${cat === 'fact' ? 'selected' : ''}>Personal Fact / Context</option>
+        </select>
+      </div>
+      <div>
+        <label style="font-size:0.8rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Memory Content (no API keys or passwords)</label>
+        <textarea id="modal-mem-content" rows="3" placeholder="e.g. I prefer concise Python examples using dataclasses.">${esc(existing?.content || '')}</textarea>
+      </div>
+    </div>
+  `;
+  showModal(isEdit ? 'Edit Saved Memory' : 'Save Personal Memory', body, () => {
+    const newCat = document.getElementById('modal-mem-cat').value;
+    const text = document.getElementById('modal-mem-content').value.trim();
+    if (!text) return;
+    if (isEdit) bridge.updateMemory(existing.id, newCat, text, Boolean(existing.is_pinned));
+    else bridge.saveMemory(newCat, text);
+    closeModal();
+  });
+}
+window.showMemoryModal = showMemoryModal;
+
+function editMemoryById(id) {
+  const item = memoriesCache.find(m => m.id === id);
+  if (item) showMemoryModal(item);
+}
+window.editMemoryById = editMemoryById;
+
+function togglePinMemory(id) {
+  const item = memoriesCache.find(m => m.id === id);
+  if (item) bridge.updateMemory(item.id, item.category, item.content, !item.is_pinned);
+}
+window.togglePinMemory = togglePinMemory;
+
+function confirmClearMemories() {
+  showConfirmModal('Clear Saved Memory', 'Permanently delete all saved personal preferences, project context, and facts? Notes, tasks, and conversations stay intact.', () => {
+    bridge.clearMemories();
+  });
+}
+window.confirmClearMemories = confirmClearMemories;
+
+function renderActionLogs(logs) {
+  const box = document.getElementById('action-logs-list');
+  if (!box) return;
+  const list = logs || [];
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-state"><div class="empty-icon">${icon('activity', 36)}</div><h3>No agent actions recorded yet</h3><p>Desktop tool executions, confirmations, and blocked actions appear here.</p></div>`;
+    return;
+  }
+  const badgeMap = { executed: 'badge-green', confirmed: 'badge-green', proposed: 'badge-amber', cancelled: 'badge-amber', blocked: 'badge-red', failed: 'badge-red' };
+  box.innerHTML = list.map(row => `
+    <div class="action-log-row">
+      <div style="flex:1;min-width:0;">
+        <div class="flex items-center gap-2" style="margin-bottom:3px;flex-wrap:wrap;">
+          <span class="badge ${badgeMap[row.status] || 'badge-cyan'}">${esc(row.status)}</span>
+          <strong style="font-size:0.84rem;color:var(--text-primary);">${esc(row.tool_name)}</strong>
+          <span style="font-size:0.72rem;color:var(--text-muted);">${formatTime(row.created_at)}</span>
+        </div>
+        <div style="font-size:0.82rem;color:var(--text-secondary);">${esc(row.summary)}</div>
+        ${row.outcome ? `<div style="font-size:0.76rem;color:var(--text-muted);margin-top:3px;">Outcome: ${esc(row.outcome)}</div>` : ''}
+      </div>
+    </div>
+  `).join('');
+}
 
 function confirmClearData() {
   showConfirmModal('Clear Local Data', 'Permanently delete all local notes, tasks, reminders, and conversations?', () => {

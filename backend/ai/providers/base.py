@@ -53,6 +53,10 @@ class AIProvider(ABC):
     def get_model(self) -> str:
         """Return active model identifier."""
 
+    def supports_vision(self, model: Optional[str] = None) -> bool:
+        """Return True only when the selected model genuinely accepts image inputs."""
+        return False
+
     @abstractmethod
     def chat(
         self,
@@ -62,6 +66,7 @@ class AIProvider(ABC):
         model: Optional[str] = None,
         stream_callback: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        attachments: Optional[List[Dict]] = None,
     ) -> str:
         """Send a chat completion request and return full response text."""
 
@@ -111,11 +116,26 @@ def classify_http_error(resp: requests.Response, provider_name: str) -> Provider
     return ProviderError(f"{provider_name} error ({status}): {msg}", kind="unknown", retryable=False)
 
 
+def build_openai_user_content(text: str, attachments: Optional[List[Dict]] = None):
+    """Build plain string or OpenAI-compatible multimodal content array when images are present."""
+    images = [a for a in (attachments or []) if a.get("kind") == "image" and a.get("base64")]
+    if not images:
+        return text
+    content = [{"type": "text", "text": text}]
+    for img in images:
+        mime = img.get("mime_type", "image/jpeg")
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime};base64,{img['base64']}"},
+        })
+    return content
+
+
 def stream_openai_compatible_chat(
     url: str,
     headers: Dict[str, str],
     model: str,
-    messages: List[Dict[str, str]],
+    messages: List[Dict],
     provider_name: str,
     stream_callback: Optional[Callable[[str], None]] = None,
     cancel_event: Optional[threading.Event] = None,

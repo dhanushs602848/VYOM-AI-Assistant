@@ -29,6 +29,7 @@ export class ChatInterface {
     this._streamingBuffer = '';
     this._streamMsgEl = null;
     this._searchOpen = false;
+    this._attachments = [];
     this._render();
     this._bindEvents();
     this._setupBridgeListeners();
@@ -43,6 +44,7 @@ export class ChatInterface {
             <div class="status-dot online" id="chat-status-dot"></div>
             <span style="font-weight:600;font-size:0.95rem;">VYOM Chat</span>
             <span id="chat-provider-badge" class="badge badge-cyan" style="margin-left:6px;">Provider Ready</span>
+            <span id="chat-agent-progress" class="badge badge-violet" style="display:none;margin-left:4px;"></span>
           </div>
           <div class="flex items-center gap-2">
             <button class="btn btn-ghost btn-sm" id="chat-stop-gen-btn" style="display:none;color:var(--warning);">${icon('stop', 14)} Stop</button>
@@ -66,13 +68,16 @@ export class ChatInterface {
             <div class="quick-cmd" data-cmd="Open Notepad">Open Notepad</div>
             <div class="quick-cmd" data-cmd="What is the time?">Current Time</div>
             <div class="quick-cmd" data-cmd="Calculate sqrt(144) + 25 * 4">Quick Math</div>
-            <div class="quick-cmd" data-cmd="Help me brainstorm ideas">Brainstorm</div>
+            <div class="quick-cmd" data-cmd="What do you remember about me?">My Memory</div>
+            <div class="quick-cmd" data-cmd="Check system status">System Info</div>
           </div>
+          <div id="chat-attachment-strip" class="attachment-strip" style="display:none;"></div>
           <div class="chat-input-row">
+            <button class="btn btn-icon" id="chat-attach-btn" title="Attach image (PNG/JPG/WEBP) or document (PDF/DOCX/TXT)" style="color:var(--text-secondary)">${icon('paperclip', 17)}</button>
             <textarea
               class="chat-textarea"
               id="chat-input"
-              placeholder="Message VYOM... (Enter to send, Shift+Enter for new line)"
+              placeholder="Message VYOM, give an action, or attach an image/document..."
               rows="1"
             ></textarea>
             <button class="btn btn-icon" id="chat-mic-btn" title="Voice input" style="color:var(--accent-cyan)">${icon('mic', 18)}</button>
@@ -90,6 +95,8 @@ export class ChatInterface {
     this._searchBar = this._container.querySelector('#chat-search-bar');
     this._searchInput = this._container.querySelector('#chat-search-input');
     this._providerBadge = this._container.querySelector('#chat-provider-badge');
+    this._agentProgress = this._container.querySelector('#chat-agent-progress');
+    this._attachStrip = this._container.querySelector('#chat-attachment-strip');
   }
 
   _bindEvents() {
@@ -112,6 +119,10 @@ export class ChatInterface {
 
     this._container.querySelector('#chat-mic-btn').addEventListener('click', () => {
       this._bridge.activateMic();
+    });
+
+    this._container.querySelector('#chat-attach-btn')?.addEventListener('click', () => {
+      this._bridge.pickAttachment();
     });
 
     this._stopGenBtn.addEventListener('click', () => {
@@ -174,6 +185,7 @@ export class ChatInterface {
 
     this._bridge.on('assistantResponse', (text) => {
       this._removeTypingIndicator();
+      if (this._agentProgress) this._agentProgress.style.display = 'none';
       if (this._streamMsgEl) {
         const contentEl = this._streamMsgEl.querySelector('.message-content');
         if (contentEl) contentEl.innerHTML = this._renderContent(text);
@@ -188,9 +200,37 @@ export class ChatInterface {
       }
     });
 
+    this._bridge.on('agentProgress', (jsonStr) => {
+      try {
+        const { status } = JSON.parse(jsonStr);
+        if (this._agentProgress && status) {
+          this._agentProgress.textContent = status;
+          this._agentProgress.style.display = 'inline-flex';
+        }
+      } catch {}
+    });
+
+    this._bridge.on('attachmentInspected', (jsonStr) => {
+      try {
+        const att = JSON.parse(jsonStr);
+        if (!att.ok) return;
+        if (this._attachments.length >= 4) {
+          this._notif?.show('Attachment Limit', 'Maximum 4 files per message.', 'warning');
+          return;
+        }
+        if (!this._attachments.some(a => a.path === att.path)) {
+          this._attachments.push(att);
+        }
+        this._renderAttachments();
+      } catch {}
+    });
+
     this._bridge.on('assistantStateChanged', (state) => {
       this._updateStatus(state);
       this._stopGenBtn.style.display = (state === 'processing' || state === 'speaking') ? 'inline-flex' : 'none';
+      if (state === 'idle' || state === 'error') {
+        if (this._agentProgress) this._agentProgress.style.display = 'none';
+      }
       if (state === 'processing' && !this._streamMsgEl) {
         this._showTypingIndicator();
       } else {
@@ -237,13 +277,62 @@ export class ChatInterface {
     });
   }
 
+  _renderAttachments() {
+    if (!this._attachStrip) return;
+    if (!this._attachments.length) {
+      this._attachStrip.style.display = 'none';
+      this._attachStrip.innerHTML = '';
+      return;
+    }
+    this._attachStrip.style.display = 'flex';
+    this._attachStrip.innerHTML = this._attachments.map((att, idx) => {
+      const thumb = att.preview_data_url
+        ? `<img src="${att.preview_data_url}" alt="${att.name}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;" />`
+        : `<span style="color:var(--accent-cyan);display:inline-flex;">${icon('file', 16)}</span>`;
+      const target = att.transfer_target || {};
+      const routeHint = target.configured
+        ? (target.is_local ? `Local: ${target.provider}` : `Cloud upload: ${target.provider}`)
+        : 'No AI provider';
+      return `
+        <div class="attachment-chip" title="${att.summary || ''}">
+          ${thumb}
+          <div class="attachment-chip-meta">
+            <span class="attachment-chip-name">${String(att.name || '').replace(/</g, '&lt;')}</span>
+            <span class="attachment-chip-sub">${String(att.summary || '').replace(/</g, '&lt;')} • ${routeHint}</span>
+          </div>
+          <button type="button" class="attachment-chip-remove" data-att-idx="${idx}" aria-label="Remove attachment">${icon('x', 13)}</button>
+        </div>
+      `;
+    }).join('');
+    this._attachStrip.querySelectorAll('.attachment-chip-remove').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const i = Number(btn.dataset.attIdx);
+        this._attachments.splice(i, 1);
+        this._renderAttachments();
+      });
+    });
+  }
+
   _send() {
     const text = this._input.value.trim();
-    if (!text) return;
+    const hasAtts = this._attachments.length > 0;
+    if (!text && !hasAtts) return;
     this._input.value = '';
     this._input.style.height = 'auto';
     this._streamingBuffer = '';
     this._streamMsgEl = null;
+
+    if (hasAtts) {
+      const batch = [...this._attachments];
+      this._attachments = [];
+      this._renderAttachments();
+      const names = batch.map(a => a.name).join(', ');
+      const display = text ? `${text}\n\n[Attached: ${names}]` : `[Attached: ${names}]`;
+      this._addMessage('user', display);
+      this._bridge.sendMultimodalMessage(text, batch, false);
+      return;
+    }
+
     this._addMessage('user', text);
     this._bridge.sendMessage(text);
   }

@@ -10,6 +10,7 @@ from backend.ai.providers.base import (
     AIProvider,
     ModelOption,
     ProviderError,
+    build_openai_user_content,
     classify_http_error,
     stream_openai_compatible_chat,
 )
@@ -57,6 +58,17 @@ class OpenRouterProvider(AIProvider):
                 return False
         return False
 
+    def supports_vision(self, model: Optional[str] = None) -> bool:
+        low = (model or self.get_model()).lower()
+        return any(
+            k in low
+            for k in (
+                "vision", "gemini", "gemma-3", "gpt-4o", "gpt-4.1",
+                "claude-3", "claude-sonnet-4", "claude-3.7",
+                "qwen2.5-vl", "qwen-2.5-vl", "pixtral", "llama-4",
+            )
+        )
+
     def chat(
         self,
         message: str,
@@ -65,17 +77,27 @@ class OpenRouterProvider(AIProvider):
         model: Optional[str] = None,
         stream_callback: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        attachments: Optional[List[Dict]] = None,
     ) -> str:
         api_key = self._get_api_key()
         if not api_key:
             raise ProviderError("OpenRouter API key is not configured.", kind="auth")
 
-        msgs: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        target_model = model or self.get_model()
+        images = [a for a in (attachments or []) if a.get("kind") == "image" and a.get("base64")]
+        if images and not self.supports_vision(target_model):
+            raise ProviderError(
+                f"Selected OpenRouter model '{target_model}' does not support image inputs. Choose a vision model (e.g. Gemma 3 27B) or Gemini.",
+                kind="model",
+                retryable=False,
+            )
+
+        msgs: List[Dict] = [{"role": "system", "content": system_prompt}]
         if history:
             for item in history[-10:]:
                 role = "user" if item.get("role") == "user" else "assistant"
                 msgs.append({"role": role, "content": item.get("content", "")})
-        msgs.append({"role": "user", "content": message})
+        msgs.append({"role": "user", "content": build_openai_user_content(message, attachments)})
 
         return stream_openai_compatible_chat(
             url=f"{self.BASE_URL}/chat/completions",
@@ -85,7 +107,7 @@ class OpenRouterProvider(AIProvider):
                 "HTTP-Referer": "https://github.com/dhanushs602848/VYOM-AI-Assistant",
                 "X-Title": "VYOM AI Assistant",
             },
-            model=model or self.get_model(),
+            model=target_model,
             messages=msgs,
             provider_name=self.name,
             stream_callback=stream_callback,
