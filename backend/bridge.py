@@ -45,6 +45,9 @@ class VYOMBridge(QObject):
     startupStatusLoaded = Signal(str)        # JSON {enabled, supported}
     weatherLoaded = Signal(str)
     microphoneDevicesLoaded = Signal(str)
+    microphoneStatusLoaded = Signal(str)
+    micTestLevelChanged = Signal(float)
+    micTestStateChanged = Signal(str)
     voicesLoaded = Signal(str)
     appPausedChanged = Signal(bool)
 
@@ -72,6 +75,8 @@ class VYOMBridge(QObject):
             self._assistant.response_chunk.connect(self.assistantResponseChunk)
         self._assistant.tts_started.connect(self.ttsStarted)
         self._assistant.tts_finished.connect(self.ttsFinished)
+        self._assistant.tts_started.connect(lambda: self._wake_word_manager and self._wake_word_manager.set_speaker_active(True))
+        self._assistant.tts_finished.connect(lambda: self._wake_word_manager and self._wake_word_manager.set_speaker_active(False))
         if hasattr(self._assistant, "audio_level"):
             self._assistant.audio_level.connect(self.audioLevelChanged)
         if hasattr(self._assistant, "provider_changed"):
@@ -88,10 +93,23 @@ class VYOMBridge(QObject):
             from backend.voice.wake_word import WakeWordManager
             self._wake_word_manager = WakeWordManager()
             self._wake_word_manager.set_wake_callback(self._on_wake_word_detected)
+            self._wake_word_manager.set_status_callback(self._on_wake_hardware_changed)
             if db.get_setting("wake_word_enabled", "false") == "true":
                 self._wake_word_manager.start_keyword_listening()
         except Exception as e:
             print(f"[Bridge] Wake-word init warning: {e}")
+
+    def _on_wake_hardware_changed(self, status: dict):
+        QMetaObject.invokeMethod(
+            self,
+            "_handle_hardware_refresh_slot",
+            Qt.ConnectionType.QueuedConnection,
+        )
+
+    @Slot()
+    def _handle_hardware_refresh_slot(self):
+        self.loadMicrophoneDevices()
+        self.loadWakeWordStatus()
 
     def _on_wake_word_detected(self, phrase: str = ""):
         QMetaObject.invokeMethod(
@@ -182,6 +200,15 @@ class VYOMBridge(QObject):
     def activateMicrophone(self):
         if self._listening or getattr(self._assistant, "is_paused", False):
             return
+        try:
+            from backend.database.db_manager import db
+            if db.get_setting("mic_muted", "false") == "true":
+                self._emit_notification("Microphone Muted", "Unmute microphone to start voice capture.", "warning")
+                return
+            from backend.voice.microphone import audio_manager
+            audio_manager.stop_mic_test()
+        except Exception:
+            pass
         self._listening = True
         self._mic_cancel_event.clear()
         if self._wake_word_manager:
@@ -198,13 +225,19 @@ class VYOMBridge(QObject):
 
     @Slot()
     def stopListening(self):
-        """Stop active voice capture and disable background wake-word monitoring."""
+        """Stop active voice capture, mic test, and disable background wake-word monitoring."""
+        try:
+            from backend.voice.microphone import audio_manager
+            audio_manager.stop_mic_test()
+        except Exception:
+            pass
         self.stopMicrophone()
         from backend.database.db_manager import db
         db.set_setting("wake_word_enabled", "false")
         if self._wake_word_manager:
             self._wake_word_manager.configure(enabled=False)
             self.loadWakeWordStatus()
+        self.loadMicrophoneStatus()
         self._emit_notification("Microphone Off", "Background listening stopped.", "info")
 
     def _listen_once(self):
@@ -213,14 +246,13 @@ class VYOMBridge(QObject):
             if self._stt is None:
                 from backend.voice.speech_recognition import SpeechRecognitionEngine
                 self._stt = SpeechRecognitionEngine()
-            dev_str = db.get_setting("microphone_device_id", "")
-            dev_id = int(dev_str) if dev_str.isdigit() else None
-
+            # Prefer passing explicit None so SpeechRecognitionEngine -> AudioDeviceManager
+            # resolves auto vs preferred UID + sensitivity + noise suppression safely.
             text = self._stt.recognize_once(
                 timeout=5.0,
                 phrase_timeout=10.0,
                 cancel_event=self._mic_cancel_event,
-                device=dev_id,
+                device=None,
                 level_callback=lambda lvl: self.audioLevelChanged.emit(float(lvl)),
             )
             was_cancelled = self._mic_cancel_event.is_set()
@@ -242,6 +274,7 @@ class VYOMBridge(QObject):
         finally:
             if self._wake_word_manager:
                 self._wake_word_manager.resume_keyword_listening()
+            self.loadMicrophoneStatus()
 
     @Slot()
     def stopSpeaking(self):
@@ -463,13 +496,18 @@ class VYOMBridge(QObject):
                     pass
                 self._assistant.apply_tts_settings(rate=rate, volume=vol, voice_id=settings.get("speech_voice_id"))
 
-            if any(k in settings for k in ("wake_word_enabled", "wake_word_cloud_consent", "microphone_device_id")) and self._wake_word_manager:
-                enabled = db.get_setting("wake_word_enabled", "false") == "true"
-                consent = db.get_setting("wake_word_cloud_consent", "false") == "true"
-                dev_str = db.get_setting("microphone_device_id", "")
-                dev_id = int(dev_str) if dev_str.isdigit() else None
-                status = self._wake_word_manager.configure(enabled=enabled, cloud_consent=consent, device=dev_id)
-                self.wakeWordStatusLoaded.emit(json.dumps(status))
+            if any(k in settings for k in (
+                "wake_word_enabled", "wake_word_cloud_consent", "microphone_device_id",
+                "microphone_selection_mode", "microphone_device_uid",
+                "mic_sensitivity", "mic_noise_suppression", "mic_vad_enabled", "mic_muted",
+            )):
+                if self._wake_word_manager:
+                    enabled = db.get_setting("wake_word_enabled", "false") == "true"
+                    consent = db.get_setting("wake_word_cloud_consent", "false") == "true"
+                    muted = db.get_setting("mic_muted", "false") == "true"
+                    status = self._wake_word_manager.configure(enabled=enabled, cloud_consent=consent, device=None, muted=muted)
+                    self.wakeWordStatusLoaded.emit(json.dumps(status))
+                self.loadMicrophoneStatus()
 
             self._emit_notification("Settings", "Settings saved successfully.", "success")
         except Exception as e:
@@ -649,9 +687,111 @@ class VYOMBridge(QObject):
 
     @Slot()
     def loadMicrophoneDevices(self):
-        from backend.voice.microphone import MicrophoneStream
-        devices = MicrophoneStream.list_devices()
+        from backend.voice.microphone import audio_manager
+        devices = audio_manager.list_devices()
         self.microphoneDevicesLoaded.emit(json.dumps(devices))
+        self.loadMicrophoneStatus()
+
+    @Slot()
+    def refreshMicrophoneDevices(self):
+        from backend.voice.microphone import audio_manager
+        if self._listening or audio_manager.is_utterance_active():
+            self._emit_notification("Microphone Busy", "Finish the active spoken command before refreshing devices.", "info")
+            return
+        if self._wake_word_manager:
+            self._wake_word_manager.pause_keyword_listening()
+        audio_manager.refresh_portaudio()
+        devices = audio_manager.list_devices()
+        if self._wake_word_manager:
+            self._wake_word_manager.resume_keyword_listening()
+        self.microphoneDevicesLoaded.emit(json.dumps(devices))
+        self.loadMicrophoneStatus()
+        self.loadWakeWordStatus()
+        self._emit_notification("Audio Devices", f"Detected {len(devices)} compatible input device(s).", "success" if devices else "warning")
+
+    @Slot()
+    def loadMicrophoneStatus(self):
+        from backend.voice.microphone import audio_manager
+        if self._wake_word_manager:
+            st = self._wake_word_manager.get_status()
+            st["testing"] = audio_manager.is_test_running
+            self.microphoneStatusLoaded.emit(json.dumps(st))
+            return
+        res = audio_manager.resolve_from_db()
+        dev = res.get("device") or {}
+        from backend.database.db_manager import db
+        self.microphoneStatusLoaded.emit(json.dumps({
+            "enabled": False,
+            "listening": False,
+            "paused": False,
+            "muted": db.get_setting("mic_muted", "false") == "true",
+            "mode": "ptt",
+            "testing": audio_manager.is_test_running,
+            "active_device_name": dev.get("name", "Unavailable"),
+            "active_device_uid": dev.get("uid", ""),
+            "active_device_type": dev.get("device_type", "other"),
+            "active_device_host": dev.get("host_api", ""),
+            "active_samplerate": dev.get("default_samplerate", 16000),
+            "selection_mode": res.get("selection_mode", "auto"),
+            "fallback_active": res.get("fallback_active", False),
+            "fallback_reason": res.get("fallback_reason", ""),
+            "permission_allowed": res.get("permission_allowed", True),
+            "permission_reason": res.get("permission_reason", ""),
+            "sensitivity": int(float(db.get_setting("mic_sensitivity", "60") or 60)),
+            "noise_suppression": db.get_setting("mic_noise_suppression", "true") != "false",
+            "vad_enabled": db.get_setting("mic_vad_enabled", "true") != "false",
+        }))
+
+    @Slot(bool)
+    def setMicrophoneMuted(self, muted: bool):
+        from backend.database.db_manager import db
+        from backend.voice.microphone import audio_manager
+        muted = bool(muted)
+        db.set_setting("mic_muted", "true" if muted else "false")
+        if muted:
+            audio_manager.stop_mic_test()
+            self.stopMicrophone()
+        if self._wake_word_manager:
+            self._wake_word_manager.set_muted(muted)
+            self.loadWakeWordStatus()
+        self.loadMicrophoneStatus()
+        self._emit_notification(
+            "Microphone Muted" if muted else "Microphone Unmuted",
+            "All microphone capture paused immediately." if muted else "Microphone ready.",
+            "info",
+        )
+
+    @Slot()
+    def startMicrophoneTest(self):
+        from backend.voice.microphone import audio_manager
+        if self._listening:
+            self.stopMicrophone()
+        if self._wake_word_manager:
+            self._wake_word_manager.pause_keyword_listening()
+
+        def _on_status(st: dict):
+            self.micTestStateChanged.emit(json.dumps(st))
+            if not st.get("running", False):
+                if self._wake_word_manager:
+                    self._wake_word_manager.resume_keyword_listening()
+                self.loadMicrophoneStatus()
+
+        audio_manager.start_mic_test(
+            level_callback=lambda lvl: self.micTestLevelChanged.emit(float(lvl)),
+            status_callback=_on_status,
+            duration=8.0,
+        )
+        self.loadMicrophoneStatus()
+
+    @Slot()
+    def stopMicrophoneTest(self):
+        from backend.voice.microphone import audio_manager
+        audio_manager.stop_mic_test()
+        if self._wake_word_manager:
+            self._wake_word_manager.resume_keyword_listening()
+        self.micTestLevelChanged.emit(0.0)
+        self.micTestStateChanged.emit(json.dumps({"running": False, "message": "Microphone test stopped."}))
+        self.loadMicrophoneStatus()
 
     @Slot()
     def loadVoices(self):

@@ -43,15 +43,36 @@ class SpeechRecognitionEngine:
         cancel_event: threading.Event = None,
         device: int = None,
         level_callback=None,
+        sensitivity: int = None,
+        noise_suppression: bool = None,
+        vad_enabled: bool = None,
     ) -> str:
         """
         Listen for one utterance and return transcribed text.
-        Uses sounddevice when level_callback/device is needed or PyAudio is unavailable.
+        Uses sounddevice via AudioDeviceManager (built-in, USB, wired, Bluetooth)
+        with sample-rate/channel adaptation and noise suppression.
         Returns empty string on speech timeout/unrecognized speech.
-        Raises RuntimeError if no microphone is accessible or permission is denied.
+        Raises RuntimeError if no microphone is accessible, muted, or permission denied.
         """
         if not SR_AVAILABLE:
             raise RuntimeError("SpeechRecognition package is not installed.")
+
+        try:
+            from backend.database.db_manager import db
+            if db.get_setting("mic_muted", "false") == "true":
+                raise RuntimeError("Microphone is muted. Unmute it to speak.")
+            if sensitivity is None:
+                sensitivity = int(float(db.get_setting("mic_sensitivity", "60") or 60))
+            if noise_suppression is None:
+                noise_suppression = db.get_setting("mic_noise_suppression", "true") != "false"
+            if vad_enabled is None:
+                vad_enabled = db.get_setting("mic_vad_enabled", "true") != "false"
+        except RuntimeError:
+            raise
+        except Exception:
+            sensitivity = 60 if sensitivity is None else sensitivity
+            noise_suppression = True if noise_suppression is None else noise_suppression
+            vad_enabled = True if vad_enabled is None else vad_enabled
 
         if SD_AVAILABLE:
             from backend.voice.microphone import MicrophoneStream
@@ -63,6 +84,9 @@ class SpeechRecognitionEngine:
                 cancel_event=cancel_event,
                 device=device,
                 level_callback=level_callback,
+                sensitivity=sensitivity,
+                noise_suppression=noise_suppression,
+                vad_enabled=vad_enabled,
             )
             if not pcm_bytes:
                 return ''

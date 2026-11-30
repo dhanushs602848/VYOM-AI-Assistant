@@ -82,20 +82,26 @@ class VoskWakeWordProvider(WakeWordProvider):
     """
 
     SAMPLE_RATE = 16000
-    BLOCK_SIZE = 4000  # 250ms per frame for low CPU wake monitoring
+    BLOCK_DUR = 0.20  # 200ms frames for responsive low-CPU wake monitoring
 
     def __init__(self, device: Optional[int] = None):
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._paused = False
+        self._speaker_active = False
+        self._echo_guard_until = 0.0
         self._stream_released = threading.Event()
         self._stream_released.set()
         self._stop_event = threading.Event()
+        self._rebind_event = threading.Event()
         self._callback: Optional[Callable[[str], None]] = None
         self._device = device
         self._cpu_percent: float = 0.0
         self._last_error: str = ""
         self._cooldown_until: float = 0.0
+        self._sensitivity: int = 60
+        self._noise_suppression: bool = True
+        self._vad_enabled: bool = True
 
     @staticmethod
     def find_model_path() -> Optional[Path]:
@@ -178,7 +184,23 @@ class VoskWakeWordProvider(WakeWordProvider):
             return False
 
     def set_device(self, device: Optional[int]):
-        self._device = device
+        if self._device != device:
+            self._device = device
+            self._rebind_event.set()
+
+    def set_audio_options(self, sensitivity: int = 60, noise_suppression: bool = True, vad_enabled: bool = True):
+        self._sensitivity = max(10, min(100, int(sensitivity)))
+        self._noise_suppression = bool(noise_suppression)
+        self._vad_enabled = bool(vad_enabled)
+
+    def set_speaker_active(self, active: bool):
+        was_active = self._speaker_active
+        self._speaker_active = bool(active)
+        if was_active and not self._speaker_active:
+            self._echo_guard_until = time.monotonic() + 0.45
+
+    def request_rebind(self):
+        self._rebind_event.set()
 
     def start(self, callback: Callable[[str], None]):
         if self._running:
@@ -188,12 +210,14 @@ class VoskWakeWordProvider(WakeWordProvider):
         self._paused = False
         self._last_error = ""
         self._stop_event.clear()
+        self._rebind_event.clear()
         self._thread = threading.Thread(target=self._listen_loop, daemon=True)
         self._thread.start()
 
     def stop(self):
         self._running = False
         self._stop_event.set()
+        self._rebind_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
@@ -220,11 +244,24 @@ class VoskWakeWordProvider(WakeWordProvider):
             return
 
         try:
+            import numpy as np
             import sounddevice as sd
+            from backend.voice.microphone import (
+                ComThreadScope,
+                audio_manager,
+                format_mic_error,
+                process_audio_chunk,
+                sensitivity_to_params,
+            )
         except ImportError:
             self._last_error = "sounddevice not installed."
             self._running = False
             return
+
+        with ComThreadScope():
+            self._listen_loop_with_com(np, sd, audio_manager, format_mic_error, process_audio_chunk, sensitivity_to_params, model_path)
+
+    def _listen_loop_with_com(self, np, sd, audio_manager, format_mic_error, process_audio_chunk, sensitivity_to_params, model_path):
 
         try:
             vosk.SetLogLevel(-1)
@@ -245,35 +282,80 @@ class VoskWakeWordProvider(WakeWordProvider):
                 self._stop_event.wait(0.2)
                 continue
 
+            self._rebind_event.clear()
+            dev_id = self._device
+            if dev_id is None:
+                res = audio_manager.resolve_from_db()
+                if not res["available"]:
+                    self._last_error = res["permission_reason"] if not res["permission_allowed"] else "No microphone detected."
+                    self._stop_event.wait(2.0)
+                    continue
+                dev_id = res["device_id"]
+
+            stream_sr, stream_ch = audio_manager.select_stream_format(dev_id)
+            block_size = max(512, int(stream_sr * self.BLOCK_DUR))
             audio_q: queue.Queue = queue.Queue(maxsize=32)
 
             def _cb(indata, frames, time_info, status):
                 try:
-                    audio_q.put_nowait(bytes(indata))
+                    audio_q.put_nowait(indata.copy())
                 except queue.Full:
                     pass
 
             try:
                 self._stream_released.clear()
-                with sd.RawInputStream(
-                    samplerate=self.SAMPLE_RATE,
-                    blocksize=self.BLOCK_SIZE,
+                with sd.InputStream(
+                    samplerate=stream_sr,
+                    blocksize=block_size,
                     dtype="int16",
-                    channels=1,
-                    device=self._device,
+                    channels=stream_ch,
+                    device=dev_id,
                     callback=_cb,
                 ):
                     self._last_error = ""
                     cpu_t0 = time.process_time()
                     wall_t0 = time.monotonic()
+                    pre_roll = []
+                    hangover_until = 0.0
 
-                    while self._running and not self._paused:
+                    while self._running and not self._paused and not self._rebind_event.is_set():
                         try:
-                            data = audio_q.get(timeout=0.35)
+                            blk = audio_q.get(timeout=0.35)
                         except queue.Empty:
                             continue
 
-                        if rec.AcceptWaveform(data):
+                        # Speaker echo guard: never let TTS playback self-trigger wake word
+                        now = time.monotonic()
+                        if self._speaker_active or now < self._echo_guard_until:
+                            rec.Reset()
+                            pre_roll.clear()
+                            continue
+
+                        _, _, gain = sensitivity_to_params(self._sensitivity)
+                        mono_16k, rms = process_audio_chunk(
+                            blk,
+                            stream_sr,
+                            stream_ch,
+                            target_sr=self.SAMPLE_RATE,
+                            noise_suppression=self._noise_suppression,
+                            gain=gain,
+                        )
+                        pcm_bytes = np.clip(mono_16k, -32768.0, 32767.0).astype(np.int16).tobytes()
+
+                        min_floor, _, _ = sensitivity_to_params(self._sensitivity)
+                        if self._vad_enabled:
+                            if rms >= min_floor * 0.65:
+                                hangover_until = now + 1.1
+                                for prev_pcm in pre_roll:
+                                    rec.AcceptWaveform(prev_pcm)
+                                pre_roll.clear()
+                            elif now > hangover_until:
+                                pre_roll.append(pcm_bytes)
+                                if len(pre_roll) > 2:
+                                    pre_roll.pop(0)
+                                continue
+
+                        if rec.AcceptWaveform(pcm_bytes):
                             res = json.loads(rec.Result())
                             text = res.get("text", "")
                         else:
@@ -281,24 +363,25 @@ class VoskWakeWordProvider(WakeWordProvider):
                             text = partial.get("partial", "")
 
                         matched = match_wake_phrase(text, phrases)
-                        if matched and time.monotonic() >= self._cooldown_until:
-                            self._cooldown_until = time.monotonic() + 2.5
+                        if matched and now >= self._cooldown_until:
+                            self._cooldown_until = now + 2.5
                             rec.Reset()
                             print(f"[WakeWord:Vosk] Detected '{matched}'")
-                            if self._callback and self._running:
+                            if self._callback and self._running and not self._speaker_active:
                                 self._callback(matched)
                             break
 
-                        wall_dt = time.monotonic() - wall_t0
+                        wall_dt = now - wall_t0
                         if wall_dt >= 2.0:
                             cpu_dt = time.process_time() - cpu_t0
                             self._cpu_percent = round(min(100.0, max(0.0, (cpu_dt / wall_dt) * 100.0)), 1)
                             cpu_t0 = time.process_time()
-                            wall_t0 = time.monotonic()
+                            wall_t0 = now
             except Exception as e:
-                self._last_error = f"Microphone stream error: {e}"
+                self._last_error = format_mic_error(e)
                 if self._running:
                     print(f"[WakeWord:Vosk] {self._last_error}")
+                audio_manager.refresh_portaudio()
                 self._stop_event.wait(2.0)
             finally:
                 self._stream_released.set()
@@ -322,10 +405,26 @@ class KeywordSpottingProvider(WakeWordProvider):
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self._paused = False
+        self._speaker_active = False
+        self._echo_guard_until = 0.0
         self._stop_event = threading.Event()
         self._callback: Optional[Callable[[str], None]] = None
         self._device = device
         self._last_error = ""
+        self._sensitivity = 60
+        self._noise_suppression = True
+        self._vad_enabled = True
+
+    def set_speaker_active(self, active: bool):
+        was_active = self._speaker_active
+        self._speaker_active = bool(active)
+        if was_active and not self._speaker_active:
+            self._echo_guard_until = time.monotonic() + 0.45
+
+    def set_audio_options(self, sensitivity: int = 60, noise_suppression: bool = True, vad_enabled: bool = True):
+        self._sensitivity = max(10, min(100, int(sensitivity)))
+        self._noise_suppression = bool(noise_suppression)
+        self._vad_enabled = bool(vad_enabled)
 
     def start(self, callback: Callable[[str], None]):
         if self._running:
@@ -361,14 +460,14 @@ class KeywordSpottingProvider(WakeWordProvider):
     def _listen_loop(self):
         try:
             import speech_recognition as sr
-            from backend.voice.microphone import MicrophoneStream
+            from backend.voice.microphone import MicrophoneStream, format_mic_error
 
             recognizer = sr.Recognizer()
             phrases = get_configured_phrases()
             print("[WakeWord:Online] Consent-gated keyword spotting started:", phrases)
 
             while self._running:
-                if self._paused:
+                if self._paused or self._speaker_active or time.monotonic() < self._echo_guard_until:
                     self._stop_event.wait(0.25)
                     continue
                 try:
@@ -379,14 +478,17 @@ class KeywordSpottingProvider(WakeWordProvider):
                         sample_rate=16000,
                         cancel_event=self._stop_event,
                         device=self._device,
+                        sensitivity=self._sensitivity,
+                        noise_suppression=self._noise_suppression,
+                        vad_enabled=self._vad_enabled,
                     )
-                    if not pcm or not self._running or self._paused:
+                    if not pcm or not self._running or self._paused or self._speaker_active:
                         continue
                     audio = sr.AudioData(pcm, 16000, 2)
                     try:
                         text = recognizer.recognize_google(audio, language="en-IN").lower()
                         matched = match_wake_phrase(text, phrases)
-                        if matched and self._callback and self._running:
+                        if matched and self._callback and self._running and not self._speaker_active:
                             self._callback(matched)
                     except sr.UnknownValueError:
                         pass
@@ -394,7 +496,7 @@ class KeywordSpottingProvider(WakeWordProvider):
                         self._last_error = "Offline (cloud keyword verification unavailable)"
                         self._stop_event.wait(5.0)
                 except Exception as e:
-                    self._last_error = str(e)
+                    self._last_error = format_mic_error(e)
                     self._stop_event.wait(2.0)
         except Exception as e:
             self._last_error = str(e)
@@ -426,8 +528,8 @@ class PushToTalkProvider(WakeWordProvider):
 
 class WakeWordManager:
     """
-    Coordinates wake-word monitoring with strict single microphone ownership
-    and clear privacy controls (enable/disable/pause/resume/PTT fallback).
+    Coordinates wake-word monitoring with strict single microphone ownership,
+    universal Windows mic hot-plug recovery, TTS echo gating, and privacy controls.
     """
 
     def __init__(self):
@@ -437,25 +539,118 @@ class WakeWordManager:
         self._active_provider: Optional[WakeWordProvider] = None
         self._mode: str = "ptt"  # offline_vosk | online_consent | ptt
         self._wake_callback: Optional[Callable[[str], None]] = None
+        self._status_callback: Optional[Callable[[dict], None]] = None
         self._user_paused: bool = False
+        self._muted: bool = False
         self._enabled: bool = False
         self._cloud_consent: bool = False
+        self._speaker_active: bool = False
+        self._explicit_device: Optional[int] = None
+        self._rebind_lock = threading.Lock()
+        try:
+            from backend.voice.microphone import audio_manager
+            audio_manager.register_hotplug_callback(self.handle_device_change)
+        except Exception:
+            pass
 
     def set_wake_callback(self, callback: Callable[[str], None]):
         self._wake_callback = callback
         self._ptt.start(callback)
 
-    def configure(self, enabled: bool, cloud_consent: bool = False, device: Optional[int] = None) -> dict:
-        self._enabled = enabled
-        self._cloud_consent = cloud_consent
-        self._vosk.set_device(device)
-        self._online._device = device
+    def set_status_callback(self, callback: Callable[[dict], None]):
+        self._status_callback = callback
 
-        self.stop_keyword_listening()
-        if not enabled or self._user_paused:
-            self._mode = "ptt"
+    def set_speaker_active(self, active: bool):
+        """Suppress wake triggers while TTS speaks and during short post-speech echo tail."""
+        self._speaker_active = bool(active)
+        self._vosk.set_speaker_active(self._speaker_active)
+        self._online.set_speaker_active(self._speaker_active)
+
+    def _load_audio_settings(self) -> tuple:
+        try:
+            from backend.database.db_manager import db
+            sens = int(float(db.get_setting("mic_sensitivity", "60") or 60))
+            ns = db.get_setting("mic_noise_suppression", "true") != "false"
+            vad = db.get_setting("mic_vad_enabled", "true") != "false"
+            muted = db.get_setting("mic_muted", "false") == "true"
+            return sens, ns, vad, muted
+        except Exception:
+            return 60, True, True, False
+
+    def configure(
+        self,
+        enabled: bool,
+        cloud_consent: bool = False,
+        device: Optional[int] = None,
+        muted: Optional[bool] = None,
+    ) -> dict:
+        with self._rebind_lock:
+            self._enabled = enabled
+            self._cloud_consent = cloud_consent
+            self._explicit_device = device
+
+            sens, ns, vad, db_muted = self._load_audio_settings()
+            if muted is None:
+                muted = db_muted
+            self._muted = bool(muted)
+
+            self._vosk.set_audio_options(sens, ns, vad)
+            self._online.set_audio_options(sens, ns, vad)
+
+            # None triggers dynamic resolution via audio_manager.resolve_from_db() inside _listen_loop
+            self._vosk.set_device(device)
+            self._online._device = device
+
+            self.stop_keyword_listening()
+            if not enabled or self._user_paused or self._muted:
+                self._mode = "ptt"
+                return self.get_status()
+
+            if self._wake_callback and self._vosk.is_available():
+                self._vosk.start(self._wake_callback)
+                self._active_provider = self._vosk
+                self._mode = "offline_vosk"
+            elif cloud_consent and self._wake_callback and self._online.is_available():
+                self._online.start(self._wake_callback)
+                self._active_provider = self._online
+                self._mode = "online_consent"
+            else:
+                self._active_provider = None
+                self._mode = "ptt"
             return self.get_status()
 
+    def handle_device_change(self):
+        """
+        Called by AudioDeviceManager when a Windows audio input device plugs/unplugs
+        (only runs when no utterance is actively capturing). Rebinds gracefully.
+        """
+        from backend.voice.microphone import audio_manager
+        if audio_manager.is_utterance_active():
+            return
+        with self._rebind_lock:
+            was_active = self._active_provider is not None and not self._user_paused and not self._muted
+            if was_active:
+                self.pause_keyword_listening()
+            audio_manager.refresh_portaudio()
+            if self._enabled and not self._user_paused and not self._muted:
+                consent = self._cloud_consent
+                self._configure_unlocked(enabled=True, cloud_consent=consent, device=self._explicit_device, muted=self._muted)
+        if self._status_callback:
+            try:
+                self._status_callback(self.get_status())
+            except Exception:
+                pass
+
+    def _configure_unlocked(self, enabled: bool, cloud_consent: bool, device: Optional[int], muted: bool):
+        sens, ns, vad, _ = self._load_audio_settings()
+        self._vosk.set_audio_options(sens, ns, vad)
+        self._online.set_audio_options(sens, ns, vad)
+        self._vosk.set_device(device)
+        self._online._device = device
+        self.stop_keyword_listening()
+        if not enabled or self._user_paused or muted:
+            self._mode = "ptt"
+            return
         if self._wake_callback and self._vosk.is_available():
             self._vosk.start(self._wake_callback)
             self._active_provider = self._vosk
@@ -467,14 +662,12 @@ class WakeWordManager:
         else:
             self._active_provider = None
             self._mode = "ptt"
-        return self.get_status()
 
     def start_keyword_listening(self) -> bool:
         from backend.database.db_manager import db
         consent = db.get_setting("wake_word_cloud_consent", "false") == "true"
-        dev_str = db.get_setting("microphone_device_id", "")
-        device = int(dev_str) if dev_str.isdigit() else None
-        status = self.configure(enabled=True, cloud_consent=consent, device=device)
+        muted = db.get_setting("mic_muted", "false") == "true"
+        status = self.configure(enabled=True, cloud_consent=consent, device=None, muted=muted)
         return status["listening"]
 
     def stop_keyword_listening(self):
@@ -484,26 +677,36 @@ class WakeWordManager:
         self._mode = "ptt"
 
     def pause_keyword_listening(self):
-        """Temporarily release microphone for active PTT command capture."""
+        """Temporarily release microphone for active PTT command capture or hardware test."""
         if self._active_provider is self._vosk:
             self._vosk.pause()
         elif self._active_provider is self._online:
             self._online.pause()
 
     def resume_keyword_listening(self):
-        if self._user_paused or not self._enabled:
+        if self._user_paused or not self._enabled or self._muted:
             return
         if self._active_provider is self._vosk:
             self._vosk.resume()
         elif self._active_provider is self._online:
             self._online.resume()
 
+    def set_muted(self, muted: bool):
+        self._muted = bool(muted)
+        if self._muted:
+            self.pause_keyword_listening()
+        else:
+            if self._enabled and self._active_provider is None and not self._user_paused:
+                self.start_keyword_listening()
+            else:
+                self.resume_keyword_listening()
+
     def set_user_paused(self, paused: bool):
         self._user_paused = paused
         if paused:
             self.pause_keyword_listening()
         else:
-            if self._enabled and self._active_provider is None:
+            if self._enabled and self._active_provider is None and not self._muted:
                 self.start_keyword_listening()
             else:
                 self.resume_keyword_listening()
@@ -512,27 +715,57 @@ class WakeWordManager:
         self._ptt.trigger()
 
     def get_status(self) -> dict:
+        from backend.voice.microphone import audio_manager
         model_path = VoskWakeWordProvider.find_model_path()
-        listening = bool(self._active_provider is not None and self._enabled and not self._user_paused)
+        listening = bool(
+            self._active_provider is not None
+            and self._enabled
+            and not self._user_paused
+            and not self._muted
+        )
         mic_err = ""
         if self._active_provider is self._vosk:
             mic_err = self._vosk.last_error
         elif self._active_provider is self._online:
             mic_err = self._online.last_error
 
+        resolved = audio_manager.resolve_from_db()
+        active_dev = resolved.get("device") or {}
+        sens, ns, vad, db_muted = self._load_audio_settings()
+
         return {
             "enabled": self._enabled,
             "listening": listening,
             "paused": self._user_paused,
+            "muted": self._muted or db_muted,
+            "speaker_echo_guard": self._speaker_active,
             "mode": self._mode,
             "model_installed": model_path is not None,
             "model_name": model_path.name if model_path else "",
             "vosk_package_installed": VOSK_AVAILABLE,
             "cloud_consent": self._cloud_consent,
             "cpu_percent": self._vosk.cpu_percent if self._active_provider is self._vosk else 0.0,
-            "mic_error": mic_err,
+            "mic_error": mic_err or ("" if resolved.get("available", False) else "No audio input device available."),
             "phrases": get_configured_phrases(),
+            "active_device_name": active_dev.get("name", "Unavailable"),
+            "active_device_uid": active_dev.get("uid", ""),
+            "active_device_type": active_dev.get("device_type", "other"),
+            "active_device_host": active_dev.get("host_api", ""),
+            "active_samplerate": active_dev.get("default_samplerate", 16000),
+            "selection_mode": resolved.get("selection_mode", "auto"),
+            "fallback_active": resolved.get("fallback_active", False),
+            "fallback_reason": resolved.get("fallback_reason", ""),
+            "permission_allowed": resolved.get("permission_allowed", True),
+            "permission_reason": resolved.get("permission_reason", ""),
+            "sensitivity": sens,
+            "noise_suppression": ns,
+            "vad_enabled": vad,
         }
 
     def shutdown(self):
+        try:
+            from backend.voice.microphone import audio_manager
+            audio_manager.stop_hotplug_monitor()
+        except Exception:
+            pass
         self.stop_keyword_listening()

@@ -39,7 +39,9 @@ class BridgeService {
       'tasksLoaded', 'remindersLoaded', 'settingsLoaded',
       'providersLoaded', 'providerTestResult', 'wakeWordStatusLoaded',
       'voskDownloadProgress', 'startupStatusLoaded', 'weatherLoaded',
-      'microphoneDevicesLoaded', 'voicesLoaded', 'appPausedChanged',
+      'microphoneDevicesLoaded', 'microphoneStatusLoaded',
+      'micTestLevelChanged', 'micTestStateChanged',
+      'voicesLoaded', 'appPausedChanged',
     ];
     signals.forEach(sig => {
       if (this._bridge[sig]) {
@@ -139,6 +141,11 @@ class BridgeService {
   // ── Utilities ────────────────────────────────────────────────
   loadWeather(city = '')     { this._call('loadWeather', city); }
   loadMicDevices()           { this._call('loadMicrophoneDevices'); }
+  refreshMicDevices()        { this._call('refreshMicrophoneDevices'); }
+  loadMicStatus()            { this._call('loadMicrophoneStatus'); }
+  setMicMuted(muted)         { this._call('setMicrophoneMuted', Boolean(muted)); }
+  startMicTest()             { this._call('startMicrophoneTest'); }
+  stopMicTest()              { this._call('stopMicrophoneTest'); }
   loadVoices()               { this._call('loadVoices'); }
   openApplication(name)      { this._call('openApplication', name); }
   openURL(url)               { this._call('openURL', url); }
@@ -204,6 +211,11 @@ class BridgeService {
       quitApplication: () => {},
       loadWeather: () => self._emit('weatherLoaded', JSON.stringify({ available: false, error: 'Preview mode' })),
       loadMicrophoneDevices: () => self._emit('microphoneDevicesLoaded', '[]'),
+      refreshMicrophoneDevices: () => self._emit('microphoneDevicesLoaded', '[]'),
+      loadMicrophoneStatus: () => self._emit('microphoneStatusLoaded', JSON.stringify({ enabled: false, listening: false, paused: false, muted: false, active_device_name: 'Mock Microphone', selection_mode: 'auto', sensitivity: 60 })),
+      setMicrophoneMuted: () => {},
+      startMicrophoneTest: () => self._emit('micTestStateChanged', JSON.stringify({ running: false, message: 'Preview mode' })),
+      stopMicrophoneTest: () => self._emit('micTestStateChanged', JSON.stringify({ running: false, message: 'Stopped' })),
       loadVoices: () => self._emit('voicesLoaded', '[]'),
       openApplication: () => {},
       openURL: () => {},

@@ -39,6 +39,9 @@ let remindersCache = [];
 let conversationsCache = [];
 let providersState = { providers: [], preferred: 'auto', priority: [], active_label: 'Checking...' };
 let wakeStatus = { enabled: false, listening: false, paused: false, mode: 'ptt', model_installed: false, cpu_percent: 0 };
+let micStatus = { active_device_name: 'Checking...', active_device_type: 'other', selection_mode: 'auto', muted: false, fallback_active: false, fallback_reason: '', permission_allowed: true, sensitivity: 60, noise_suppression: true, vad_enabled: true };
+let micDevicesCache = [];
+let micTestRunning = false;
 let appPaused = false;
 let taskFilter = 'all';
 let taskSort = 'newest';
@@ -402,15 +405,65 @@ function renderSettingsPage() {
             </div>
 
             <div class="settings-section">
-              <h3>Audio Devices &amp; Speech Synthesis</h3>
+              <h3>Universal Microphone &amp; Audio Pipeline</h3>
+              <div class="card" style="margin-bottom:16px;">
+                <div class="flex justify-between items-center" style="gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+                  <div>
+                    <div class="flex items-center gap-2" style="flex-wrap:wrap;">
+                      <strong id="mic-active-name">Detecting Windows microphone...</strong>
+                      <span class="badge badge-cyan" id="mic-active-type">Auto</span>
+                      <span class="badge badge-violet" id="mic-monitor-badge">Ready</span>
+                    </div>
+                    <p id="mic-status-detail" style="font-size:0.8rem;color:var(--text-secondary);margin-top:4px;">Supports Windows built-in arrays, USB mics, wired headsets, and Bluetooth headsets automatically.</p>
+                  </div>
+                  <div class="flex gap-2" style="flex-wrap:wrap;">
+                    <button class="btn btn-ghost btn-sm" id="btn-refresh-mics" onclick="bridge.refreshMicDevices()">${icon('refresh', 14)} Refresh Devices</button>
+                    <button class="btn btn-ghost btn-sm" id="btn-mic-mute" onclick="toggleMicMute()">${icon('micOff', 14)} Mute Mic</button>
+                    <button class="btn btn-danger btn-sm" onclick="bridge.stopListening()">${icon('power', 14)} Stop Listening</button>
+                  </div>
+                </div>
+                <div class="progress-track" style="height:10px;">
+                  <div class="progress-fill" id="mic-test-level-bar" style="width:0%;"></div>
+                </div>
+                <div class="flex justify-between items-center" style="margin-top:8px;gap:10px;flex-wrap:wrap;">
+                  <span id="mic-test-status" style="font-size:0.78rem;color:var(--text-secondary);">Click Test Microphone and speak normally to verify live input levels.</span>
+                  <button class="btn btn-primary btn-sm" id="btn-mic-test" onclick="toggleMicTest()">${icon('mic', 14)} Test Microphone</button>
+                </div>
+              </div>
+
               <div class="setting-row">
-                <div class="setting-info"><h4>Microphone Input Device</h4><p>Select preferred audio input for voice &amp; wake-word capture.</p></div>
+                <div class="setting-info"><h4>Automatic Microphone Selection</h4><p>Automatically follow the Windows default microphone (recommended for first launch &amp; laptops).</p></div>
+                <div class="setting-control"><div class="toggle on" id="toggle-mic-auto" onclick="toggleMicAutoSelect(this)"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Preferred Input Device</h4><p>Restored automatically when reconnected; falls back gracefully if disconnected.</p></div>
                 <div class="setting-control">
-                  <select id="mic-device-select" onchange="bridge.updateSettings({microphone_device_id:this.value})">
-                    <option value="">System Default Microphone</option>
+                  <select id="mic-device-select" onchange="onMicDeviceSelect(this.value)">
+                    <option value="">Automatic (Windows Default)</option>
                   </select>
                 </div>
               </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Microphone Sensitivity</h4><p>Adjust voice activation sensitivity for built-in arrays or external mics (10%–100%).</p></div>
+                <div class="setting-control">
+                  <input type="range" id="mic-sensitivity" min="10" max="100" value="60"
+                    oninput="document.getElementById('mic-sensitivity-val').textContent=this.value+'%'"
+                    onchange="bridge.updateSettings({mic_sensitivity:this.value})" />
+                  <span id="mic-sensitivity-val" style="font-size:0.8rem;color:var(--accent-cyan)">60%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Noise Suppression &amp; Low-Rumble Filter</h4><p>Applies 80 Hz DC/rumble high-pass filtering before recognition.</p></div>
+                <div class="setting-control"><div class="toggle on" id="toggle-mic-ns" onclick="toggleSetting(this,'mic_noise_suppression')"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><h4>Voice Activity Detection &amp; Echo Guard</h4><p>Gates silence cleanly and pauses wake-word monitoring during TTS speaker playback.</p></div>
+                <div class="setting-control"><div class="toggle on" id="toggle-mic-vad" onclick="toggleSetting(this,'mic_vad_enabled')"></div></div>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h3>Speech Synthesis</h3>
               <div class="setting-row">
                 <div class="setting-info"><h4>TTS Voice</h4><p>Offline Windows SAPI5 voice for spoken replies.</p></div>
                 <div class="setting-control">
@@ -589,6 +642,7 @@ function init() {
     bridge.loadWakeWordStatus();
     bridge.loadStartupStatus();
     bridge.loadMicDevices();
+    bridge.loadMicStatus();
     bridge.loadVoices();
   }, 400);
 }
@@ -729,6 +783,10 @@ function setupBridgeListeners() {
   bridge.on('audioLevelChanged', (level) => {
     if (scene) scene.setAmplitude(level);
     if (waveform) waveform.setAmplitude(level);
+    if (!micTestRunning) {
+      const bar = document.getElementById('mic-test-level-bar');
+      if (bar) bar.style.width = `${Math.min(100, Math.round(Number(level || 0) * 100))}%`;
+    }
   });
 
   bridge.on('providerChanged', (label) => {
@@ -826,13 +884,43 @@ function setupBridgeListeners() {
   });
 
   bridge.on('microphoneDevicesLoaded', (jsonStr) => {
-    const devs = JSON.parse(jsonStr);
+    micDevicesCache = JSON.parse(jsonStr);
     const sel = document.getElementById('mic-device-select');
     if (!sel) return;
-    const saved = sel.dataset.saved || '';
-    sel.innerHTML = `<option value="">System Default Microphone</option>` +
-      devs.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
-    if (saved) sel.value = saved;
+    const savedUid = sel.dataset.savedUid || '';
+    const mode = sel.dataset.mode || 'auto';
+    const typeTag = { builtin: 'Built-in', usb: 'USB', wired: 'Wired', bluetooth: 'Bluetooth', other: 'Audio' };
+    sel.innerHTML = `<option value="">Automatic (Windows Default)</option>` +
+      micDevicesCache.map(d => {
+        const badges = [typeTag[d.device_type] || 'Audio'];
+        if (d.is_default) badges.push('Default');
+        return `<option value="${esc(d.uid)}">${esc(d.name)} [${badges.join(', ')}]</option>`;
+      }).join('');
+    sel.value = (mode === 'preferred' && savedUid) ? savedUid : '';
+    renderMicStatus();
+  });
+
+  bridge.on('microphoneStatusLoaded', (jsonStr) => {
+    micStatus = Object.assign({}, micStatus, JSON.parse(jsonStr));
+    renderMicStatus();
+    updateMicPrivacyIndicator();
+  });
+
+  bridge.on('micTestLevelChanged', (level) => {
+    const bar = document.getElementById('mic-test-level-bar');
+    if (bar) bar.style.width = `${Math.min(100, Math.round(Number(level || 0) * 100))}%`;
+  });
+
+  bridge.on('micTestStateChanged', (jsonStr) => {
+    const st = JSON.parse(jsonStr);
+    micTestRunning = Boolean(st.running);
+    const btn = document.getElementById('btn-mic-test');
+    const lbl = document.getElementById('mic-test-status');
+    const bar = document.getElementById('mic-test-level-bar');
+    if (btn) btn.innerHTML = micTestRunning ? `${icon('micOff', 14)} Stop Test` : `${icon('mic', 14)} Test Microphone`;
+    if (lbl) lbl.textContent = st.error || st.message || (micTestRunning ? 'Listening to microphone input...' : 'Microphone test ready.');
+    if (!micTestRunning && bar) bar.style.width = '0%';
+    renderMicStatus();
   });
 
   bridge.on('voicesLoaded', (jsonStr) => {
@@ -881,6 +969,14 @@ function updateMicPrivacyIndicator() {
     pill.classList.add('paused');
     ic.innerHTML = icon('pause', 14);
     lbl.textContent = 'Assistant Paused';
+  } else if (micStatus.muted) {
+    pill.classList.add('paused');
+    ic.innerHTML = icon('micOff', 14);
+    lbl.textContent = 'Mic Muted';
+  } else if (micTestRunning) {
+    pill.classList.add('mic-live');
+    ic.innerHTML = icon('mic', 14);
+    lbl.textContent = 'Testing Mic';
   } else if (st === 'listening') {
     pill.classList.add('mic-live');
     ic.innerHTML = icon('mic', 14);
@@ -935,6 +1031,7 @@ function refreshSettingsAll() {
   bridge.loadWakeWordStatus();
   bridge.loadStartupStatus();
   bridge.loadMicDevices();
+  bridge.loadMicStatus();
   bridge.loadVoices();
 }
 window.refreshSettingsAll = refreshSettingsAll;
@@ -1275,7 +1372,85 @@ function renderWakeWordStatus() {
   if (dlBtn) {
     dlBtn.style.display = wakeStatus.model_installed ? 'none' : 'inline-flex';
   }
+  renderMicStatus();
 }
+
+function renderMicStatus() {
+  const nameEl = document.getElementById('mic-active-name');
+  const typeEl = document.getElementById('mic-active-type');
+  const badgeEl = document.getElementById('mic-monitor-badge');
+  const detailEl = document.getElementById('mic-status-detail');
+  const muteBtn = document.getElementById('btn-mic-mute');
+  if (!nameEl) return;
+
+  const typeLabel = {
+    builtin: 'Built-in', usb: 'USB Mic', wired: 'Wired Headset',
+    bluetooth: 'Bluetooth', other: 'Audio Input',
+  }[micStatus.active_device_type] || 'Audio Input';
+
+  nameEl.textContent = micStatus.active_device_name || 'No Microphone Found';
+  if (typeEl) typeEl.textContent = typeLabel;
+
+  if (badgeEl) {
+    if (micStatus.muted) badgeEl.textContent = 'Muted';
+    else if (micTestRunning) badgeEl.textContent = 'Testing Input';
+    else if (wakeStatus.listening) badgeEl.textContent = 'Wake Monitoring';
+    else badgeEl.textContent = 'Ready (PTT / On-Demand)';
+  }
+
+  if (muteBtn) {
+    muteBtn.innerHTML = micStatus.muted
+      ? `${icon('mic', 14)} Unmute Mic`
+      : `${icon('micOff', 14)} Mute Mic`;
+  }
+
+  if (detailEl) {
+    const parts = [];
+    parts.push(micStatus.selection_mode === 'preferred' ? 'Mode: Preferred Device' : 'Mode: Automatic (Windows Default)');
+    if (micStatus.active_samplerate) parts.push(`${micStatus.active_samplerate} Hz`);
+    if (micStatus.permission_allowed === false) parts.push(`Privacy: ${micStatus.permission_reason}`);
+    else parts.push('Windows Mic Privacy: Allowed');
+    if (micStatus.fallback_active && micStatus.fallback_reason) parts.push(micStatus.fallback_reason);
+    detailEl.textContent = parts.join(' • ');
+  }
+}
+
+window.toggleMicAutoSelect = (el) => {
+  const autoOn = !el.classList.contains('on');
+  el.classList.toggle('on', autoOn);
+  const sel = document.getElementById('mic-device-select');
+  if (autoOn) {
+    if (sel) { sel.dataset.mode = 'auto'; sel.value = ''; }
+    bridge.updateSettings({ microphone_selection_mode: 'auto' });
+  } else {
+    const uid = (sel && sel.value) || sel?.dataset.savedUid || (micDevicesCache[0]?.uid || '');
+    if (sel) { sel.dataset.mode = 'preferred'; sel.dataset.savedUid = uid; sel.value = uid; }
+    bridge.updateSettings({ microphone_selection_mode: 'preferred', microphone_device_uid: uid });
+  }
+};
+
+window.onMicDeviceSelect = (uid) => {
+  const autoToggle = document.getElementById('toggle-mic-auto');
+  const sel = document.getElementById('mic-device-select');
+  if (!uid) {
+    if (autoToggle) autoToggle.classList.add('on');
+    if (sel) sel.dataset.mode = 'auto';
+    bridge.updateSettings({ microphone_selection_mode: 'auto' });
+  } else {
+    if (autoToggle) autoToggle.classList.remove('on');
+    if (sel) { sel.dataset.mode = 'preferred'; sel.dataset.savedUid = uid; }
+    bridge.updateSettings({ microphone_selection_mode: 'preferred', microphone_device_uid: uid });
+  }
+};
+
+window.toggleMicMute = () => {
+  bridge.setMicMuted(!micStatus.muted);
+};
+
+window.toggleMicTest = () => {
+  if (micTestRunning) bridge.stopMicTest();
+  else bridge.startMicTest();
+};
 
 // ── Settings Sync ────────────────────────────────────────────
 function setToggleState(id, enabled) {
@@ -1290,6 +1465,26 @@ function applySettings(settings) {
   if (settings.wake_word_cloud_consent !== undefined) setToggleState('toggle-wake-consent', settings.wake_word_cloud_consent === 'true');
   if (settings.ai_allow_cloud_fallback !== undefined) setToggleState('toggle-cloud-fallback', settings.ai_allow_cloud_fallback === 'true');
   if (settings.ai_allow_paid_models !== undefined) setToggleState('toggle-paid-fallback', settings.ai_allow_paid_models === 'true');
+  if (settings.mic_noise_suppression !== undefined) setToggleState('toggle-mic-ns', settings.mic_noise_suppression !== 'false');
+  if (settings.mic_vad_enabled !== undefined) setToggleState('toggle-mic-vad', settings.mic_vad_enabled !== 'false');
+  if (settings.mic_muted !== undefined) micStatus.muted = settings.mic_muted === 'true';
+
+  if (settings.mic_sensitivity) {
+    const ms = document.getElementById('mic-sensitivity');
+    const msv = document.getElementById('mic-sensitivity-val');
+    if (ms) ms.value = settings.mic_sensitivity;
+    if (msv) msv.textContent = settings.mic_sensitivity + '%';
+  }
+
+  const autoMode = (settings.microphone_selection_mode || 'auto') !== 'preferred';
+  setToggleState('toggle-mic-auto', autoMode);
+
+  const mSel = document.getElementById('mic-device-select');
+  if (mSel) {
+    if (settings.microphone_device_uid !== undefined) mSel.dataset.savedUid = settings.microphone_device_uid;
+    mSel.dataset.mode = autoMode ? 'auto' : 'preferred';
+    mSel.value = (!autoMode && mSel.dataset.savedUid) ? mSel.dataset.savedUid : '';
+  }
 
   if (settings.orb_3d_enabled !== undefined) {
     const orbOn = settings.orb_3d_enabled !== 'false';
@@ -1318,13 +1513,6 @@ function applySettings(settings) {
     const vv = document.getElementById('speech-vol-val');
     if (v) v.value = settings.speech_volume;
     if (vv) vv.textContent = settings.speech_volume + '%';
-  }
-  if (settings.microphone_device_id !== undefined) {
-    const mSel = document.getElementById('mic-device-select');
-    if (mSel) {
-      mSel.dataset.saved = settings.microphone_device_id;
-      mSel.value = settings.microphone_device_id;
-    }
   }
   if (settings.speech_voice_id !== undefined) {
     const vSel = document.getElementById('tts-voice-select');
