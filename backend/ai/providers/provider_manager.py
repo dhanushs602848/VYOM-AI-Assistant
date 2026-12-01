@@ -94,9 +94,12 @@ class ProviderManager:
             delay = 5.0
         self._cooldown_until[pid] = time.monotonic() + delay
 
-    def clear_cooldowns(self):
+    def clear_cooldowns(self, reset_selection: bool = True):
         self._failures.clear()
         self._cooldown_until.clear()
+        if reset_selection:
+            self._last_provider = None
+            self._last_model = None
 
     def _candidate_order(self) -> List[str]:
         pref = self.get_preferred_provider()
@@ -202,6 +205,8 @@ class ProviderManager:
             for p in candidates
         )
         if not has_usable_provider and not errors:
+            self._last_provider = None
+            self._last_model = None
             return (
                 "**No AI provider is configured yet.**\n\n"
                 "To enable AI conversations:\n"
@@ -213,6 +218,8 @@ class ProviderManager:
                 None,
             )
 
+        self._last_provider = None
+        self._last_model = None
         summary = " | ".join(errors[:3]) if errors else "No configured provider could complete the request."
         return (
             f"Unable to reach an AI provider right now ({summary}).\n\n"

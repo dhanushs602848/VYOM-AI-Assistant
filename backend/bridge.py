@@ -520,6 +520,7 @@ class VYOMBridge(QObject):
                         api_key=settings.get("GEMINI_API_KEY"),
                         model=settings.get("GEMINI_MODEL"),
                     )
+                self.loadProviders()
 
             if any(k in settings for k in ("speech_rate", "speech_volume", "speech_voice_id")) and hasattr(self._assistant, "apply_tts_settings"):
                 rate = None

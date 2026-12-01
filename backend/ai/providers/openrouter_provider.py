@@ -149,16 +149,25 @@ class OpenRouterProvider(AIProvider):
         api_key = self._get_api_key()
         if not api_key:
             return {"ok": False, "status": "unconfigured", "message": "OpenRouter API key not configured."}
+        headers = {"Authorization": f"Bearer {api_key}"}
         try:
-            resp = requests.get(
-                f"{self.BASE_URL}/models",
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=10,
-            )
-            if resp.status_code >= 400:
-                pe = classify_http_error(resp, self.name)
-                return {"ok": False, "status": pe.kind, "message": str(pe)}
-            items = resp.json().get("data") or []
+            auth_resp = requests.get(f"{self.BASE_URL}/auth/key", headers=headers, timeout=10)
+            try:
+                if auth_resp.status_code >= 400:
+                    pe = classify_http_error(auth_resp, self.name)
+                    return {"ok": False, "status": pe.kind, "message": str(pe)}
+            finally:
+                auth_resp.close()
+
+            resp = requests.get(f"{self.BASE_URL}/models", headers=headers, timeout=10)
+            try:
+                if resp.status_code >= 400:
+                    pe = classify_http_error(resp, self.name)
+                    return {"ok": False, "status": pe.kind, "message": str(pe)}
+                items = resp.json().get("data") or []
+            finally:
+                resp.close()
+
             free_count = sum(1 for i in items if self.is_model_free(i.get("id", ""), i.get("pricing")))
             return {
                 "ok": True,

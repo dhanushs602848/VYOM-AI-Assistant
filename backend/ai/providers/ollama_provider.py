@@ -146,37 +146,53 @@ class OllamaProvider(AIProvider):
                 stream=bool(stream_callback),
                 timeout=60,
             )
+        except requests.exceptions.Timeout as e:
+            raise ProviderError(f"Ollama timed out waiting for '{target_model}'.", kind="network", retryable=True) from e
         except requests.exceptions.RequestException as e:
             raise ProviderError(f"Ollama connection failed: {e}", kind="network", retryable=True) from e
 
-        if resp.status_code >= 400:
-            raise classify_http_error(resp, self.name)
-
-        if not stream_callback:
-            data = resp.json()
-            return data.get("message", {}).get("content") or "I received an empty response."
-
-        parts: List[str] = []
         try:
-            for raw_line in resp.iter_lines(decode_unicode=True):
-                if cancel_event and cancel_event.is_set():
-                    break
-                if not raw_line:
-                    continue
+            if resp.status_code >= 400:
+                raise classify_http_error(resp, self.name)
+
+            if not stream_callback:
                 try:
-                    evt = json.loads(raw_line)
-                except json.JSONDecodeError:
-                    continue
-                txt = evt.get("message", {}).get("content") or ""
-                if txt:
-                    parts.append(txt)
-                    stream_callback(txt)
-                if evt.get("done"):
-                    break
+                    data = resp.json()
+                except ValueError as e:
+                    raise ProviderError("Ollama returned invalid JSON response.", kind="network", retryable=True) from e
+                if isinstance(data, dict) and data.get("error"):
+                    raise ProviderError(f"Ollama error: {data['error']}", kind="model", retryable=False)
+                return data.get("message", {}).get("content") or "I received an empty response."
+
+            parts: List[str] = []
+            try:
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if cancel_event and cancel_event.is_set():
+                        break
+                    if not raw_line:
+                        continue
+                    try:
+                        evt = json.loads(raw_line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(evt, dict) and evt.get("error"):
+                        raise ProviderError(f"Ollama error: {evt['error']}", kind="model", retryable=False)
+                    txt = evt.get("message", {}).get("content") or ""
+                    if txt:
+                        parts.append(txt)
+                        stream_callback(txt)
+                    if evt.get("done"):
+                        break
+            except ProviderError:
+                raise
+            except requests.exceptions.Timeout as e:
+                raise ProviderError("Ollama stream timed out.", kind="network", retryable=True) from e
+            except requests.exceptions.RequestException as e:
+                raise ProviderError(f"Ollama stream interrupted: {e}", kind="network", retryable=True) from e
+
+            return "".join(parts) or "I received an empty response."
         finally:
             resp.close()
-
-        return "".join(parts) or "I received an empty response."
 
     def list_models(self) -> List[ModelOption]:
         installed = self.list_installed_model_names()

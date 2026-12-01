@@ -58,15 +58,34 @@ class GeminiProvider(AIProvider):
     def _classify_exception(self, exc: Exception) -> ProviderError:
         err = str(exc)
         low = err.lower()
+        cls_low = type(exc).__name__.lower()
         if any(k in low for k in ("api_key_invalid", "api key not valid", "invalid api key", "permission_denied", "401", "403")):
             return ProviderError("Invalid Gemini API key or permission denied.", kind="auth", retryable=False)
         if any(k in low for k in ("quota", "resource_exhausted", "429", "rate limit")):
             return ProviderError("Gemini API quota or rate limit exceeded.", kind="quota", retryable=True)
         if any(k in low for k in ("not found", "404", "not supported for generatecontent")):
             return ProviderError(f"Selected Gemini model is unavailable: {err}", kind="model", retryable=False)
-        if any(k in low for k in ("getaddrinfo", "nameresolutionerror", "connecterror", "gaierror", "timeout", "timed out", "network", "connection", "unreachable", "socket")):
-            return ProviderError("Network error reaching Google Gemini API.", kind="network", retryable=True)
+        if isinstance(exc, TimeoutError) or any(k in cls_low for k in ("timeout", "connect")) or any(
+            k in low for k in ("getaddrinfo", "nameresolutionerror", "connecterror", "gaierror", "timeout", "timed out", "network", "connection", "unreachable", "socket")
+        ):
+            return ProviderError("Network error or timeout reaching Google Gemini API.", kind="network", retryable=True)
         return ProviderError(f"Gemini error: {err}", kind="unknown", retryable=False)
+
+    def _build_native_contents(self, message: str, history: Optional[List[Dict]], images: Optional[List[Dict]] = None):
+        contents = []
+        if history:
+            for item in history[-10:]:
+                role = "user" if item.get("role") == "user" else "model"
+                txt = str(item.get("content") or "").strip()
+                if txt:
+                    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
+        user_parts = []
+        for img in (images or []):
+            raw_bytes = base64.b64decode(img["base64"])
+            user_parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=img.get("mime_type", "image/jpeg")))
+        user_parts.append(types.Part.from_text(text=message))
+        contents.append(types.Content(role="user", parts=user_parts))
+        return contents
 
     def _build_contents(self, message: str, history: Optional[List[Dict]]) -> List[str]:
         contents: List[str] = []
@@ -98,7 +117,6 @@ class GeminiProvider(AIProvider):
             raise ProviderError("Google Gen AI SDK is not installed.", kind="unavailable")
 
         target_model = model or self.get_model()
-        prompt_text = "\n".join(self._build_contents(message, history))
         images = [a for a in (attachments or []) if a.get("kind") == "image" and a.get("base64")]
 
         if images and not GENAI_MODERN:
@@ -106,26 +124,13 @@ class GeminiProvider(AIProvider):
 
         try:
             if GENAI_MODERN:
-                client = genai.Client(api_key=api_key)
+                client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
                 cfg = types.GenerateContentConfig(
                     system_instruction=system_prompt,
                     temperature=0.75,
                     max_output_tokens=2048,
                 )
-                if images:
-                    parts_payload = []
-                    for img in images:
-                        raw_bytes = base64.b64decode(img["base64"])
-                        parts_payload.append(
-                            types.Part.from_bytes(
-                                data=raw_bytes,
-                                mime_type=img.get("mime_type", "image/jpeg"),
-                            )
-                        )
-                    parts_payload.append(prompt_text)
-                    contents_payload = parts_payload
-                else:
-                    contents_payload = prompt_text
+                contents_payload = self._build_native_contents(message, history, images=images)
 
                 if stream_callback:
                     parts: List[str] = []
@@ -149,6 +154,7 @@ class GeminiProvider(AIProvider):
                 return getattr(resp, "text", None) or "I received an empty response."
 
             # Legacy fallback
+            prompt_text = "\n".join(self._build_contents(message, history))
             genai_legacy.configure(api_key=api_key)
             gm = genai_legacy.GenerativeModel(model_name=target_model, system_instruction=system_prompt)
             resp = gm.generate_content(prompt_text)
@@ -163,7 +169,7 @@ class GeminiProvider(AIProvider):
         if not api_key or not GENAI_MODERN:
             return list(DEFAULT_GEMINI_MODELS)
         try:
-            client = genai.Client(api_key=api_key)
+            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=10000))
             discovered: List[ModelOption] = []
             for m in client.models.list():
                 name = getattr(m, "name", "") or ""
@@ -185,7 +191,7 @@ class GeminiProvider(AIProvider):
             return {"ok": False, "status": "unavailable", "message": "No Gemini SDK installed."}
         try:
             if GENAI_MODERN:
-                client = genai.Client(api_key=api_key)
+                client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=10000))
                 models = list(client.models.list())
                 return {
                     "ok": True,

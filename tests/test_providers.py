@@ -143,3 +143,159 @@ class TestProviderManagerMocked:
         summaries_raw = json.dumps(pm.get_provider_summaries(), ensure_ascii=False)
         assert secret not in summaries_raw
         assert "AIza••••2345" in summaries_raw
+
+    def test_timeouts_invalid_keys_and_midstream_sse_error_fallback(self, monkeypatch):
+        import requests as req
+        from backend.database.db_manager import db
+        from backend.ai.providers.provider_manager import ProviderManager
+        from backend.ai.providers.base import ProviderError
+        from backend.security.credential_store import CredentialStore
+
+        CredentialStore.set_secret("OPENROUTER_API_KEY", "sk-or-v1-test1234567890")
+        CredentialStore.set_secret("GROQ_API_KEY", "gsk_testvalid9876543210")
+        db.set_setting("ai_preferred_provider", "openrouter")
+
+        pm = ProviderManager()
+        monkeypatch.setattr(pm.get_provider("ollama"), "is_running", lambda: False)
+
+        # 1. Timeout handling in OpenRouter & Gemini
+        def fake_post_timeout(*a, **kw):
+            raise req.exceptions.Timeout("Read timed out")
+
+        monkeypatch.setattr("requests.post", fake_post_timeout)
+        with pytest.raises(ProviderError) as exc_info:
+            pm.get_provider("openrouter").chat("Hi", [], "sys")
+        assert exc_info.value.kind == "network"
+        assert exc_info.value.retryable is True
+
+        # Gemini bare TimeoutError
+        gemini = pm.get_provider("gemini")
+        pe = gemini._classify_exception(TimeoutError())
+        assert pe.kind == "network"
+        assert pe.retryable is True
+
+        # 2. Invalid key (401) in Groq raises auth ProviderError
+        class Fake401:
+            status_code = 401
+            headers = {}
+            text = "Invalid API key"
+            def json(self): return {"error": {"message": "Invalid API Key"}}
+            def close(self): pass
+
+        monkeypatch.setattr("requests.post", lambda *a, **kw: Fake401())
+        with pytest.raises(ProviderError) as auth_exc:
+            pm.get_provider("groq").chat("Hi", [], "sys")
+        assert auth_exc.value.kind == "auth"
+        assert auth_exc.value.retryable is False
+
+        # 3. Mid-stream SSE 429 error on OpenRouter falls back cleanly to Groq
+        class FakeSSEStreamErr:
+            status_code = 200
+            headers = {}
+            def iter_lines(self, decode_unicode=True):
+                yield 'data: {"error": {"message": "Rate limit exceeded", "code": 429}}'
+            def close(self): pass
+
+        class FakeGroqOK:
+            status_code = 200
+            headers = {}
+            def iter_lines(self, decode_unicode=True):
+                yield 'data: {"choices":[{"delta":{"content":"Groq fallback ok"}}]}'
+                yield 'data: [DONE]'
+            def close(self): pass
+
+        def route_post(url, *a, **kw):
+            if "openrouter.ai" in url:
+                return FakeSSEStreamErr()
+            return FakeGroqOK()
+
+        monkeypatch.setattr("requests.post", route_post)
+        chunks = []
+        resp, pid, _, notice = pm.chat("Test fallback", stream_callback=chunks.append)
+        assert pid == "groq"
+        assert resp == "Groq fallback ok"
+        assert chunks == ["Groq fallback ok"]
+        assert "Groq" in (notice or "")
+
+    def test_live_provider_and_model_switching_without_restart(self, monkeypatch):
+        from PySide6.QtCore import Qt
+        from backend.core.assistant import VYOMAssistant
+        from backend.bridge import VYOMBridge
+        from backend.security.credential_store import CredentialStore
+
+        CredentialStore.set_secret("GEMINI_API_KEY", "AIzaFakeSwitchGemini12345")
+        CredentialStore.set_secret("GROQ_API_KEY", "gsk_FakeSwitchGroq123456")
+
+        asst = VYOMAssistant()
+        bridge = VYOMBridge(asst)
+        asst._lazy_init()
+        pm = asst.get_provider_manager()
+        monkeypatch.setattr(pm.get_provider("ollama"), "is_running", lambda: False)
+
+        seen_calls = []
+        monkeypatch.setattr(pm.get_provider("gemini"), "chat", lambda **kw: seen_calls.append(("gemini", kw.get("model"))) or "Reply from Gemini")
+        monkeypatch.setattr(pm.get_provider("groq"), "chat", lambda **kw: seen_calls.append(("groq", kw.get("model"))) or "Reply from Groq")
+
+        provider_labels = []
+        responses = []
+        asst.provider_changed.connect(lambda l: provider_labels.append(l), Qt.ConnectionType.DirectConnection)
+        bridge.assistantResponse.connect(lambda r: responses.append(r), Qt.ConnectionType.DirectConnection)
+
+        # Turn 1 on Gemini
+        resp1, pid1, _, _ = pm.chat("Hello 1")
+        assert pid1 == "gemini"
+        assert "Google Gemini" in pm.active_label
+
+        # Live switch via bridge to Groq + custom model WITHOUT restart
+        bridge.saveProviderConfig(json.dumps({
+            "provider_id": "groq",
+            "model": "llama-3.1-8b-instant",
+            "set_preferred": True,
+        }))
+        assert "Groq" in pm.active_label
+        assert "llama-3.1-8b-instant" in pm.active_label
+        assert any("Groq (llama-3.1-8b-instant)" in l for l in provider_labels)
+
+        # Turn 2 through full Assistant/Bridge chat path uses newly switched provider & model cleanly
+        with asst._lock:
+            out2 = asst._call_ai("Hello 2")
+        assert out2 == "Reply from Groq"
+        assert seen_calls[-1] == ("groq", "llama-3.1-8b-instant")
+
+        # Clearing Groq key switches cleanly to remaining configured provider without stale cache
+        bridge.clearProviderSecret("groq")
+        assert "Google Gemini" in pm.active_label
+
+        bridge.shutdown()
+        asst.shutdown()
+
+    def test_openrouter_test_connection_validates_auth_key(self, monkeypatch):
+        from backend.ai.providers.openrouter_provider import OpenRouterProvider
+        from backend.security.credential_store import CredentialStore
+
+        CredentialStore.set_secret("OPENROUTER_API_KEY", "sk-or-v1-invalidkeyprobe123")
+        orp = OpenRouterProvider()
+
+        class FakeAuth401:
+            status_code = 401
+            headers = {}
+            text = '{"error":{"message":"User not found.","code":401}}'
+            def json(self): return {"error": {"message": "User not found.", "code": 401}}
+            def close(self): pass
+
+        class FakeModelsPublic200:
+            status_code = 200
+            headers = {}
+            def json(self): return {"data": [{"id": "meta-llama/llama-3.3-70b-instruct:free"}]}
+            def close(self): pass
+
+        def fake_get(url, *a, **kw):
+            if "/auth/key" in url:
+                return FakeAuth401()
+            return FakeModelsPublic200()
+
+        monkeypatch.setattr("requests.get", fake_get)
+        res = orp.test_connection()
+        assert res["ok"] is False
+        assert res["status"] == "auth"
+        assert "authentication failed" in res["message"].lower()

@@ -165,41 +165,61 @@ def stream_openai_compatible_chat(
     except requests.exceptions.RequestException as e:
         raise ProviderError(f"{provider_name} request error: {e}", kind="network", retryable=True) from e
 
-    if resp.status_code >= 400:
-        raise classify_http_error(resp, provider_name)
-
-    if not stream_callback:
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            return "I received an empty response."
-        return choices[0].get("message", {}).get("content") or "I received an empty response."
-
-    chunks: List[str] = []
     try:
-        for raw_line in resp.iter_lines(decode_unicode=True):
-            if cancel_event and cancel_event.is_set():
-                break
-            if not raw_line:
-                continue
-            line = raw_line.strip()
-            if not line.startswith("data:"):
-                continue
-            data_str = line[5:].strip()
-            if data_str == "[DONE]":
-                break
+        if resp.status_code >= 400:
+            raise classify_http_error(resp, provider_name)
+
+        if not stream_callback:
             try:
-                evt = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-            choices = evt.get("choices") or []
+                data = resp.json()
+            except ValueError as e:
+                raise ProviderError(f"{provider_name} returned invalid JSON response.", kind="network", retryable=True) from e
+            if isinstance(data, dict) and data.get("error"):
+                err = data["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise ProviderError(f"{provider_name} error: {msg}", kind="unknown", retryable=False)
+            choices = data.get("choices") or []
             if not choices:
-                continue
-            delta = choices[0].get("delta", {}).get("content")
-            if delta:
-                chunks.append(delta)
-                stream_callback(delta)
+                return "I received an empty response."
+            return choices[0].get("message", {}).get("content") or "I received an empty response."
+
+        chunks: List[str] = []
+        try:
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if cancel_event and cancel_event.is_set():
+                    break
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    evt = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(evt, dict) and evt.get("error"):
+                    err = evt["error"]
+                    msg = err.get("message") if isinstance(err, dict) else str(err)
+                    code = err.get("code") if isinstance(err, dict) else None
+                    kind = "quota" if code == 429 or "rate" in str(msg).lower() or "quota" in str(msg).lower() else ("auth" if code in (401, 403) else "network")
+                    raise ProviderError(f"{provider_name} stream error: {msg}", kind=kind, retryable=(kind in ("quota", "network")))
+                choices = evt.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {}).get("content")
+                if delta:
+                    chunks.append(delta)
+                    stream_callback(delta)
+        except ProviderError:
+            raise
+        except requests.exceptions.Timeout as e:
+            raise ProviderError(f"{provider_name} stream timed out.", kind="network", retryable=True) from e
+        except requests.exceptions.RequestException as e:
+            raise ProviderError(f"{provider_name} stream connection interrupted: {e}", kind="network", retryable=True) from e
+
+        return "".join(chunks) or "I received an empty response."
     finally:
         resp.close()
-
-    return "".join(chunks) or "I received an empty response."
