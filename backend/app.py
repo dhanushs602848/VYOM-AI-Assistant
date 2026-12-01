@@ -27,6 +27,8 @@ class VYOMMainWindow(QMainWindow):
         super().__init__()
         self._force_quit = False
         self._start_hidden = start_hidden
+        self._frontend_ready = False
+        self._frontend_failed = False
         self.setWindowTitle(APP_FULL_NAME)
         self.setMinimumSize(1120, 700)
         self.resize(1400, 900)
@@ -107,6 +109,8 @@ code{background:#0d1420;padding:3px 7px;border-radius:4px;color:#A78BFA}
 """
 
     def _on_load_finished(self, success: bool):
+        self._frontend_ready = True
+        self._frontend_failed = not bool(success)
         if success:
             print("[App] Frontend loaded successfully.")
             self.frontend_ready.emit()
@@ -116,6 +120,10 @@ code{background:#0d1420;padding:3px 7px;border-radius:4px;color:#A78BFA}
         else:
             print("[App] Frontend load failed.")
             self.frontend_ready.emit()
+
+    @property
+    def is_frontend_ready(self) -> bool:
+        return self._frontend_ready
 
     def _start_services(self):
         RemindersModule.start_polling(self._on_reminder_fired)

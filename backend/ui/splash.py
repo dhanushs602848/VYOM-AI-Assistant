@@ -38,6 +38,9 @@ class VYOMSplashScreen(QWidget):
         self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade_anim.setDuration(220)
         self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_anim.finished.connect(self._finalize_close)
+        self._dismissed = False
+        self._finalized = False
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -110,22 +113,35 @@ class VYOMSplashScreen(QWidget):
             self.move(x, y)
 
     def set_progress(self, value: int, message: str = ""):
+        if self._finalized:
+            return
         self._progress.setValue(max(0, min(100, int(value))))
         if message:
             self._status.setText(message)
-        QApplication.processEvents()
+        self.repaint()
 
     def finish_smooth(self):
-        self.set_progress(100, "Ready")
+        """Fade out and permanently dismiss the splash screen exactly once."""
+        if self._dismissed:
+            return
+        self._dismissed = True
+        self._progress.setValue(100)
+        self._status.setText("Ready")
+        self.repaint()
         self._fade_anim.stop()
         self._fade_anim.setStartValue(self.windowOpacity())
         self._fade_anim.setEndValue(0.0)
-        try:
-            self._fade_anim.finished.disconnect()
-        except Exception:
-            pass
-        self._fade_anim.finished.connect(self.close)
-        QTimer.singleShot(140, self._fade_anim.start)
+        QTimer.singleShot(90, self._fade_anim.start)
+        # Hard guarantee dismissal even if OS compositor skips animation end signal
+        QTimer.singleShot(520, self._finalize_close)
+
+    def _finalize_close(self):
+        if self._finalized:
+            return
+        self._finalized = True
+        self._fade_anim.stop()
+        self.hide()
+        self.close()
 
     def paintEvent(self, event):
         p = QPainter(self)

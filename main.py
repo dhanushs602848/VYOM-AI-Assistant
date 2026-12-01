@@ -68,7 +68,7 @@ def main():
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
 
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName(APP_ORG)
@@ -94,15 +94,27 @@ def main():
     window = VYOMMainWindow(start_hidden=start_hidden)
     if splash:
         splash.set_progress(65, "Loading workspace & assistant interface...")
-    tray = VYOMSystemTray(parent=app)
+
+    startup_warnings = []
+    tray = None
+    try:
+        tray = VYOMSystemTray(parent=app)
+    except Exception as e:
+        startup_warnings.append(f"System tray unavailable: {e}")
+
     floating = FloatingAssistantWidget()
     hotkey = GlobalHotkeyManager(app)
-    hotkey.register()
+    try:
+        hotkey.register()
+    except Exception as e:
+        startup_warnings.append(f"Global hotkey registration warning: {e}")
 
     pending_confirm_id = [None]
     is_paused = [False]
 
     def _sync_tray_status(state: str = None):
+        if not tray:
+            return
         st = state or window._assistant.state
         wake_listening = False
         if window._bridge._wake_word_manager:
@@ -111,7 +123,8 @@ def main():
 
     def _activate_floating_and_mic(phrase: str = ""):
         if is_paused[0]:
-            tray.show_message("VYOM Paused", "Resume VYOM before activating voice.")
+            if tray:
+                tray.show_message("VYOM Paused", "Resume VYOM before activating voice.")
             return
         floating.show_for_activation(phrase)
         window._bridge.activateMicrophone()
@@ -135,21 +148,48 @@ def main():
         hotkey.unregister()
         single_instance.close()
         floating.hide()
-        tray.hide()
+        if tray:
+            tray.hide()
         window.shutdown_services()
         app.quit()
 
+    revealed = [False]
+    fallback_timer = QTimer(window)
+    fallback_timer.setSingleShot(True)
+
+    def _reveal_main(reason: str = "ready"):
+        if not revealed[0]:
+            revealed[0] = True
+            fallback_timer.stop()
+            try:
+                window.show_and_focus()
+                if startup_warnings and window._bridge:
+                    window._bridge._emit_notification("Startup Warning", " | ".join(startup_warnings), "warning")
+                elif getattr(window, "_frontend_failed", False) and window._bridge:
+                    window._bridge._emit_notification("Interface Warning", "Frontend encountered a load warning; showing workspace.", "warning")
+                elif reason == "timeout":
+                    print("[VYOM] Startup wait timed out; revealing dashboard cleanly.")
+            finally:
+                if splash:
+                    splash.finish_smooth()
+        else:
+            window.show_and_focus()
+            if splash:
+                splash.finish_smooth()
+
     # Wire window <-> tray <-> floating <-> bridge
-    single_instance.activate_requested.connect(lambda _msg: window.show_and_focus())
-    tray.open_dashboard_requested.connect(window.show_and_focus)
-    tray.toggle_floating_requested.connect(_toggle_floating)
-    tray.activate_voice_requested.connect(lambda: _activate_floating_and_mic(""))
-    tray.stop_listening_requested.connect(window._bridge.stopListening)
-    tray.toggle_pause_requested.connect(_toggle_pause)
-    tray.quit_requested.connect(_quit_completely)
+    single_instance.activate_requested.connect(lambda _msg: _reveal_main("single_instance"))
+    if tray:
+        tray.open_dashboard_requested.connect(lambda: _reveal_main("tray"))
+        tray.toggle_floating_requested.connect(_toggle_floating)
+        tray.activate_voice_requested.connect(lambda: _activate_floating_and_mic(""))
+        tray.stop_listening_requested.connect(window._bridge.stopListening)
+        tray.toggle_pause_requested.connect(_toggle_pause)
+        tray.quit_requested.connect(_quit_completely)
 
     hotkey.triggered.connect(lambda: _activate_floating_and_mic("Hotkey"))
-    window.minimized_to_tray.connect(tray.notify_minimized_to_tray)
+    if tray:
+        window.minimized_to_tray.connect(tray.notify_minimized_to_tray)
 
     bridge = window._bridge
     bridge.wakeWordTriggered.connect(lambda phrase: floating.show_for_activation(phrase))
@@ -178,20 +218,28 @@ def main():
         lambda accepted: pending_confirm_id[0] and bridge.confirmAction(pending_confirm_id[0], accepted)
     )
 
+    def _cleanup_on_quit():
+        try:
+            fallback_timer.stop()
+        except RuntimeError:
+            pass
+        hotkey.unregister()
+        single_instance.close()
+        window.shutdown_services()
+
+    app.aboutToQuit.connect(_cleanup_on_quit)
+
     _sync_tray_status("idle")
     if start_hidden:
-        tray.notify_minimized_to_tray()
+        revealed[0] = True
+        if tray:
+            tray.notify_minimized_to_tray()
     else:
-        shown = [False]
-        def _reveal_main():
-            if shown[0]:
-                return
-            shown[0] = True
-            window.show()
-            if splash:
-                splash.finish_smooth()
-        window.frontend_ready.connect(_reveal_main)
-        QTimer.singleShot(4500, _reveal_main)
+        window.frontend_ready.connect(lambda: _reveal_main("frontend_ready"))
+        fallback_timer.timeout.connect(lambda: _reveal_main("timeout"))
+        fallback_timer.start(4500)
+        if getattr(window, "is_frontend_ready", False):
+            QTimer.singleShot(0, lambda: _reveal_main("already_ready"))
 
     sys.exit(app.exec())
 

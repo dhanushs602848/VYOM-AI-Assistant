@@ -117,9 +117,15 @@ class TTSEngine(QObject):
                             self._engine.endLoop()
                         except Exception:
                             pass
-                    self.speech_level.emit(0.0)
+                    try:
+                        self.speech_level.emit(0.0)
+                    except RuntimeError:
+                        pass
                     self._queue.task_done()
-                    self.speech_finished.emit()
+                    try:
+                        self.speech_finished.emit()
+                    except RuntimeError:
+                        pass
         finally:
             self._init_done.set()
             if com_initialized:

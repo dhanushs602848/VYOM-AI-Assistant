@@ -3,6 +3,7 @@ VYOM Global Hotkey Listener (Windows RegisterHotKey: Ctrl+Shift+V).
 Works system-wide while VYOM runs in the background without admin privileges.
 """
 import ctypes
+from ctypes import wintypes
 import sys
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, Signal
 
@@ -14,26 +15,30 @@ VK_V = 0x56
 HOTKEY_ID = 1001
 
 
+class _WIN_MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+
 class _WinHotkeyFilter(QAbstractNativeEventFilter):
     def __init__(self, on_trigger):
         super().__init__()
         self._on_trigger = on_trigger
 
     def nativeEventFilter(self, eventType, message):
-        if sys.platform == "win32" and eventType == b"windows_generic_MSG":
-            class MSG(ctypes.Structure):
-                _fields_ = [
-                    ("hwnd", ctypes.c_void_p),
-                    ("message", ctypes.c_uint),
-                    ("wParam", ctypes.c_uintptr),
-                    ("lParam", ctypes.c_ssize_t),
-                    ("time", ctypes.c_uint),
-                    ("pt_x", ctypes.c_long),
-                    ("pt_y", ctypes.c_long),
-                ]
-            msg = MSG.from_address(int(message))
-            if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
-                self._on_trigger()
+        if sys.platform == "win32" and eventType == b"windows_generic_MSG" and message:
+            try:
+                msg = _WIN_MSG.from_address(int(message))
+                if msg.message == WM_HOTKEY and int(msg.wParam) == HOTKEY_ID:
+                    self._on_trigger()
+            except Exception:
+                pass
         return False, 0
 
 
